@@ -1,0 +1,22 @@
+{
+  "appId": "org.meshmessenger.app",
+  "appName": "Mesh Messenger",
+  "webDir": "dist-android",
+  "android": {
+    "appendUserAgent": "MeshMessenger/0.3"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_mesh",
+      "iconColor": "#14b8a6"
+    },
+    "BluetoothLe": {
+      "displayStrings": {
+        "scanning": "Looking for radios…",
+        "cancel": "Cancel",
+        "availableDevices": "Radios nearby",
+        "noDeviceFound": "No radio found"
+      }
+    }
+  }
+}

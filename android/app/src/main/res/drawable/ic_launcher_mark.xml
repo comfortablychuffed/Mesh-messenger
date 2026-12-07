@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only. Mesh Messenger mark: a chat bubble holding a small mesh. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.17262" android:scaleY="0.17262" android:translateX="9.8095" android:translateY="8.0833">
+        <path android:fillColor="#2DD4BF" android:pathData="M128 120H384A40 40 0 0 1 424 160V312A40 40 0 0 1 384 352H232L150 412V352H128A40 40 0 0 1 88 312V160A40 40 0 0 1 128 120Z"/>
+        <path android:strokeColor="#0F1419" android:strokeWidth="16" android:strokeLineJoin="round" android:pathData="M182 196L330 196L256 284Z"/>
+        <path android:fillColor="#0F1419" android:pathData="M155,196a27,27 0 1,0 54,0a27,27 0 1,0 -54,0ZM303,196a27,27 0 1,0 54,0a27,27 0 1,0 -54,0ZM229,284a27,27 0 1,0 54,0a27,27 0 1,0 -54,0Z"/>
+    </group>
+</vector>

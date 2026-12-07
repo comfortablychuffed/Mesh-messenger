@@ -1,0 +1,29 @@
+{
+  "protobufs": {
+    "repo": "https://github.com/meshtastic/protobufs",
+    "tag": "v2.7.26",
+    "files": [
+      "meshtastic/mesh.proto",
+      "meshtastic/admin.proto",
+      "meshtastic/telemetry.proto",
+      "meshtastic/storeforward.proto",
+      "meshtastic/paxcount.proto",
+      "meshtastic/apponly.proto"
+    ],
+    "roots": [
+      "FromRadio",
+      "ToRadio",
+      "Position",
+      "User",
+      "Routing",
+      "RouteDiscovery",
+      "Waypoint",
+      "NeighborInfo",
+      "Telemetry",
+      "AdminMessage",
+      "StoreAndForward",
+      "Paxcount",
+      "ChannelSet"
+    ]
+  }
+}

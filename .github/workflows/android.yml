@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Builds the Android app (APK) and the web zip.
+#  - Every push to main: the APK is attached to the run (Actions tab, the run, "Artifacts").
+#  - A tag such as v0.3.0: a GitHub Release with the APK and the web zip.
+#  - Or start it by hand: Actions tab, "Android app", "Run workflow".
+# The APK is signed with the project's key. The key is in android/keystore/release.p12.enc,
+# encrypted; the repository secret MM_KEYSTORE_PASSWORD unlocks it. Without that secret the
+# build stops, so an APK signed with any other key is never made (Android would refuse to
+# install it over the app, and the chats on the phone would be lost to a reinstall).
+
+name: Android app
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use the commit time as the build time (same source, same files)
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build the web app and the Android app's files
+        run: |
+          npm run build
+          npm run android:sync
+
+      - name: Unlock the signing key
+        env:
+          MM_KEYSTORE_PASSWORD: ${{ secrets.MM_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$MM_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add the repository secret MM_KEYSTORE_PASSWORD (Settings, Secrets and variables, Actions)."
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 \
+            -in android/keystore/release.p12.enc -out "$RUNNER_TEMP/release.p12" -pass env:MM_KEYSTORE_PASSWORD
+
+      - name: Build the APK
+        working-directory: android
+        env:
+          MM_KEYSTORE: ${{ runner.temp }}/release.p12
+          MM_KEYSTORE_PASSWORD: ${{ secrets.MM_KEYSTORE_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Name the files
+        id: files
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/mesh-messenger-$VERSION.apk"
+          cp "release/mesh-messenger-$VERSION-web.zip" out/
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          rm -f "$RUNNER_TEMP/release.p12"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesh-messenger-${{ steps.files.outputs.version }}
+          path: out/*
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          body: |
+            Install: open this page on your Android phone, download the .apk, and open it. Android asks to allow installs from your browser or files app the first time.
+            See CHANGELOG.md for what changed.

@@ -1,0 +1,8 @@
+# Used only if the site is later connected to a Git repository on Netlify.
+# Drag-and-drop deploys (Netlify Drop) ignore this file: they publish the zip as is.
+[build]
+  command = "npm ci && npm test && npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
