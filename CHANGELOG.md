@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.0 (2026-12-08)
+
+The app now stays connected like a texting app: messages notify whether or not it's open.
+
+**Always connected**
+
+- A radio service of the app's own, in Android code (Java), holds the Bluetooth link to the
+  radio. It keeps running when the app is swiped away, with the screen off, and when Android
+  ends the app, and it starts again by itself after the phone restarts or the app is updated.
+  It stops only when you tap Disconnect, in the app or on its notification.
+- When the radio goes out of range or is turned off, it waits for it with Android's low-power
+  background connect and reconnects by itself, however long it takes. It no longer gives up
+  after ten tries.
+- Every packet is saved on the phone until the screens have shown it. When you open the app,
+  messages that arrived while it was closed are in their chats at the times they arrived, each
+  once.
+- It keeps the phone awake only while packets are moving. Version 0.3's background service held
+  the phone awake the whole time it was connected.
+
+**Notifications**
+
+- Messages notify the moment they arrive. In 0.3 the notification only appeared when you opened
+  the app again (the notifications plugin was waiting for an "Alarms & reminders" screen that
+  Android wouldn't show in the background), and on some phones that screen opened by itself.
+  The plugin is gone; the radio service posts the notifications.
+- Reply and Mark read work from the notification without opening the app. The reply goes out
+  through the radio service; the chat shows it next time, with its delivery receipt.
+- Notifications look like a texting app's: the last few messages of the chat, with names, and
+  a group's name as the title. Nicknames and mutes from the app apply.
+- The Radio tab's **Notifications** row opens Android's notification settings for the app.
+
+**Other changes**
+
+- The Chrome (web) version stays at 0.3. Releases have the APK only.
+- The "Reconnect by itself" setting is gone from the Android app; it always does.
+- Diagnostics shows the radio service's own log lines ("Radio service: …").
+- Tests: a stand-in for the radio service runs the screens' side against the simulated radio
+  (saved packets, replies from a notification, a link that drops and returns, disconnecting),
+  and plain-Java tests check the service's protobuf reading and writing byte for byte against
+  the screens' encoder.
+
 ## 0.3.0 (2026-12-07)
 
 The Android app. Radio setup now stays in the Meshtastic app; this app is for messaging.

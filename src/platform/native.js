@@ -1,24 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// The Android app: Android's own Bluetooth, notifications that follow the phone's sound,
-// vibration and Do Not Disturb settings, a foreground service that keeps the radio link
-// open in the background (Android shows it as one quiet "Connected" notification), the
-// phone's location, and the back button. Only the Android build includes this file.
+// The Android app. The app's own radio service (android/app/src/main/java/org/meshmessenger/
+// app/radio/) holds the link to the radio and posts message notifications whether or not
+// these screens are open: through the app being swiped away, the screen off and a phone
+// restart. Android shows it as one quiet "Connected" notification. Also here: the phone's
+// location, the back button and Android's settings. Only the Android build includes this file.
 
+import { registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
-import { LocalNotifications } from '@capacitor/local-notifications';
 import { Geolocation } from '@capacitor/geolocation';
-import { ForegroundService } from '@capawesome-team/capacitor-android-foreground-service';
 import { BleClient } from '@capacitor-community/bluetooth-le';
-import { NativeBleTransport } from '../meshtastic/ble-native.js';
+import { ServiceTransport } from '../meshtastic/ble-service.js';
 
-const SMALL_ICON = 'ic_stat_mesh';
-const ICON_COLOR = '#14b8a6';
-const SERVICE_ID = 7001;
-// Android ServiceInfo.FOREGROUND_SERVICE_TYPE_*: the link to a Bluetooth device, and
-// location so a rough fix can be taken when a packet arrives with the screen off.
-const TYPE_CONNECTED_DEVICE = 16;
-const TYPE_LOCATION = 8;
+const Radio = registerPlugin('Radio');
+
+const storage = {
+  getItem(k) {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  setItem(k, v) {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* full: the service keeps the entries and sends them again */
+    }
+  },
+};
 
 async function locationGranted() {
   try {
@@ -30,27 +41,10 @@ async function locationGranted() {
 }
 
 export function nativePlatform() {
-  let channelsReady = null;
-  const ensureChannels = () => {
-    if (!channelsReady) {
-      channelsReady = Promise.all([
-        LocalNotifications.createChannel({ id: 'direct', name: 'Direct messages', description: 'Messages sent to you', importance: 4, visibility: 0, vibration: true }),
-        LocalNotifications.createChannel({ id: 'group', name: 'Group messages', description: 'Messages in groups you have not muted', importance: 4, visibility: 0, vibration: true }),
-        LocalNotifications.registerActionTypes({
-          types: [{ id: 'msg', actions: [{ id: 'reply', title: 'Reply', input: true }, { id: 'read', title: 'Mark read' }] }],
-        }),
-        ForegroundService.createNotificationChannel({ id: 'connection', name: 'Radio connection', description: 'Shows while the app keeps your radio connected', importance: 2 }),
-      ]).catch(() => {});
-    }
-    return channelsReady;
-  };
-
-  let serviceOn = false;
-
   return {
     native: true,
     name: 'android',
-    makeTransport: (log) => new NativeBleTransport(log),
+    makeTransport: (log) => new ServiceTransport(log, { radio: Radio, ble: BleClient, storage }),
     transportSupport: () => 'ok',
 
     async locationState() {
@@ -83,68 +77,35 @@ export function nativePlatform() {
     notify: {
       async permission() {
         try {
-          return (await LocalNotifications.checkPermissions()).display;
+          return (await Radio.checkNotifications()).display;
         } catch {
           return 'denied';
         }
       },
       async request() {
         try {
-          return (await LocalNotifications.requestPermissions()).display === 'granted';
+          return (await Radio.requestNotifications()).display === 'granted';
         } catch {
           return false;
         }
       },
-      async show({ id, title, body, lines = [], summary = '', direct = false, extra = {} }) {
-        await ensureChannels();
-        await LocalNotifications.schedule({
-          notifications: [{
-            id, title, body,
-            largeBody: lines.length > 1 ? lines.join('\n') : undefined,
-            summaryText: summary || undefined,
-            channelId: direct ? 'direct' : 'group',
-            actionTypeId: 'msg',
-            smallIcon: SMALL_ICON,
-            iconColor: ICON_COLOR,
-            autoCancel: true,
-            extra,
-          }],
-        }).catch(() => {});
-      },
-      async cancel(id) {
-        await LocalNotifications.cancel({ notifications: [{ id }] }).catch(() => {});
-      },
-      onAction(cb) {
-        LocalNotifications.addListener('localNotificationActionPerformed', (a) => {
-          cb({ action: a.actionId, input: a.inputValue || '', extra: a.notification?.extra || {} });
-        });
-      },
     },
-
-    keepAlive: {
-      async start(title, body) {
-        await ensureChannels();
-        const type = TYPE_CONNECTED_DEVICE | ((await locationGranted()) ? TYPE_LOCATION : 0);
-        const opts = { id: SERVICE_ID, title, body, smallIcon: SMALL_ICON, silent: true, notificationChannelId: 'connection', serviceType: type };
-        try {
-          if (serviceOn) await ForegroundService.updateForegroundService(opts);
-          else await ForegroundService.startForegroundService(opts);
-          serviceOn = true;
-        } catch {
-          /* Android refused (it can while the app is in the background); the link still works on screen */
-        }
-      },
-      async stop() {
-        if (!serviceOn) return;
-        serviceOn = false;
-        await ForegroundService.stopForegroundService().catch(() => {});
-      },
-      /** Start again, so the service can use location once it is allowed. */
-      async restart(title, body) {
-        if (!serviceOn) return;
-        await this.stop();
-        await this.start(title, body);
-      },
+    /** What the screens call each chat, which are muted, nicknames: the service's notifications match. */
+    setChats(info) {
+      Radio.setChats(info).catch(() => {});
+    },
+    /** A chat was opened: its notification goes. */
+    notificationCleared(key) {
+      Radio.cleared({ key }).catch(() => {});
+    },
+    /** A message notification was tapped (also when it started the app). */
+    onOpenChat(cb) {
+      Promise.resolve()
+        .then(() => Radio.addListener('openChat', (e) => cb(e.key)))
+        .catch(() => {});
+    },
+    openNotificationSettings() {
+      Radio.openNotificationSettings().catch(() => BleClient.openAppSettings().catch(() => {}));
     },
 
     onBack(cb) {

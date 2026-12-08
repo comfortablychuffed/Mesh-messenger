@@ -1,6 +1,6 @@
 {
   "name": "mesh-messenger",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Open-source messaging app for Meshtastic radios.",
   "license": "GPL-3.0-only",
   "private": true,
@@ -13,7 +13,8 @@
     "test": "node --test \"test/*.test.mjs\"",
     "update-protobufs": "node scripts/update-protobufs.mjs",
     "sim": "node scripts/sim.mjs",
-    "android:sync": "node scripts/build.mjs --android && cap sync android"
+    "android:sync": "node scripts/build.mjs --android && cap sync android",
+    "test:java": "node scripts/test-java.mjs"
   },
   "devDependencies": {
     "@capacitor/cli": "8.6.3",
@@ -25,8 +26,6 @@
     "@capacitor/android": "8.6.3",
     "@capacitor/app": "8.1.2",
     "@capacitor/core": "8.6.3",
-    "@capacitor/geolocation": "8.2.6",
-    "@capacitor/local-notifications": "8.3.1",
-    "@capawesome-team/capacitor-android-foreground-service": "8.1.0"
+    "@capacitor/geolocation": "8.2.6"
   }
 }

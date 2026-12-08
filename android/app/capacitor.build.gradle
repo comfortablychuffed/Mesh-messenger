@@ -12,8 +12,6 @@ dependencies {
     implementation project(':capacitor-community-bluetooth-le')
     implementation project(':capacitor-app')
     implementation project(':capacitor-geolocation')
-    implementation project(':capacitor-local-notifications')
-    implementation project(':capawesome-team-capacitor-android-foreground-service')
 
 }
 

@@ -2,15 +2,17 @@
 
 An open-source messaging app for Meshtastic radios, free and never sold.
 
-**Version 0.3 is an Android app.** It connects to a Meshtastic radio over Bluetooth and works
-like WhatsApp or Signal: one chat list for groups and direct messages, notifications that pop
-up like a text, saved contacts with nicknames, profiles with a map, and details for every
-message (hops, route, signal, times). Relays and trackers are marked so nobody mistakes them
+**Version 0.4 is an Android app that stays connected like a texting app.** It connects to a
+Meshtastic radio over Bluetooth and works like WhatsApp or Signal: one chat list for groups and
+direct messages, notifications that pop up like a text even when the app is closed, with Reply
+and Mark read right in the notification, saved contacts with nicknames, profiles with a map, and
+details for every message (hops, route, signal, times). Relays and trackers are marked so nobody mistakes them
 for people. Radio setup (region, channels, keys) stays in the Meshtastic app; this app changes
 only what belongs to messaging: max hops, mutes and favourites.
 
-The same app also runs in Chrome as a web page, without background notifications. Version 1
-supports Meshtastic only; MeshCore support is planned for later, and the code is laid out for it.
+Version 1 supports Meshtastic only; MeshCore support is planned for later, and the code is laid
+out for it. The Chrome (web) version stopped at 0.3, because a web page can't stay connected
+in the background.
 
 ## Install the Android app
 
@@ -24,6 +26,11 @@ supports Meshtastic only; MeshCore support is planned for later, and the code is
    without a screen (such as the T1000-E) uses 123456 unless it was changed.
 5. Allow notifications when asked, so new messages pop up like texts.
 
+From then on the app stays connected by itself: when you close it or swipe it away, when the
+screen is off, and after the phone restarts. Android shows one quiet **Connected to your
+radio** notification while it does. To stop, tap **Disconnect** on that notification or in the
+app (Radio tab).
+
 To update, install the newer APK over the old one; chats and contacts stay. Every release is
 signed with the same key. To check a download, compare the signing certificate's SHA-256
 fingerprint (Android's package installer, or `apksigner verify --print-certs`):
@@ -32,16 +39,10 @@ fingerprint (Android's package installer, or `apksigner verify --print-certs`):
 37:4F:42:F1:FA:9D:67:58:A0:12:04:66:B2:90:A1:71:D4:40:0A:4C:C0:EC:2A:0C:FD:9B:57:FE:57:81:2F:7D
 ```
 
-If messages stop arriving with the screen off for a long time, set the app's battery use to
-**Unrestricted** in Android settings (Apps, Mesh Messenger, Battery). Some phones stop
-background apps to save power.
-
-## Or use the web version
-
-Drop `mesh-messenger-<version>-web.zip` on [app.netlify.com/drop](https://app.netlify.com/drop)
-(signed in, or Netlify deletes the site), then open the address in Chrome on Android. iPhone
-browsers can't use Bluetooth. The web version can't stay connected in the background, so it
-has no system notifications.
+If the **Connected** notification disappears on its own, or messages stop arriving with the
+screen off for a long time, set the app's battery use to **Unrestricted** in Android settings
+(Apps, Mesh Messenger, Battery). Some phones, Samsung's especially, stop background apps to
+save power.
 
 ## The screens
 
@@ -62,43 +63,57 @@ and sensors are square too, with their own tag. People have round avatars with i
 
 ## Notifications
 
-In the Android app, a new message pops up like a text, with **Reply** and **Mark read**. Sound,
-vibration and Do Not Disturb follow your phone's settings; Android lists two notification types,
-**Direct messages** and **Group messages**, so each can sound different. Muted chats stay
-silent, and a reaction alerts only when it is to something you wrote. While the app keeps the
-radio connected in the background, Android shows one quiet **Connected to your radio**
-notification; Android requires it for an app that stays connected.
+A new message pops up like a text, whether the app is open, in the background, swiped away or
+not opened since the phone restarted. **Reply** sends straight from the notification and
+**Mark read** clears it, without opening the app; the chat shows both the next time you open
+it. Sound, vibration and Do Not Disturb follow your phone's settings; Android lists two
+notification types, **Direct messages** and **Group messages**, so each can sound different
+(Radio tab, **Notifications**). Muted chats stay silent, and a reaction alerts only when it is
+to something you wrote. While the app is on screen it shows its own pop-up instead.
+
+This works because the app has its own radio service: Android code that holds the Bluetooth
+link, saves every packet on the phone until the screens have shown it, and posts the
+notifications. It keeps the phone awake only while packets move. When the radio goes out of
+range it waits for it with Android's low-power background connect and reconnects by itself.
 
 ## Permissions
 
 - **Nearby devices** (Bluetooth): to connect to the radio. Scan results are never used to work
   out where you are.
-- **Notifications**: for new messages.
+- **Notifications**: for new messages, and the **Connected** notice Android requires for an app
+  that stays connected.
+- **Run at startup**: so the radio connection comes back after the phone restarts or the app
+  is updated, if you had a radio connected.
 - **Location** (approximate, optional): only if you turn on **Note where I hear radios**. The app
   takes a rough fix when a packet arrives, at most every few minutes, and keeps it on the phone.
 - **Internet**: only for map tiles.
 
 ## Test checklist
 
-On a real radio, then send the log (Radio, Diagnostics, **Download log**).
+On a real radio, then send the log (Radio, Diagnostics, **Download log**). Lines that start
+with "Radio service:" come from the Android side.
 
 1. **Install and connect.** Did Android ask for nearby devices and the PIN? Did it reach
-   Connected? Note "Settings loaded" and "Node list loaded" in Diagnostics.
-2. **Notifications.** Lock the phone and have someone message you directly and in a group. Does
-   each pop up, with your phone's usual sound? Reply from the notification: does it send?
-3. **Mute.** Mute a group. Does it stay silent, and does the radio stop beeping for it?
-4. **Background.** Leave the app in the background for an hour. Is the "Connected" notification
-   still there, and do messages still arrive? Check the app's battery use in Android settings.
-5. **Contacts.** Save someone and give them a nickname. Later, in the Meshtastic app, are they
-   a favourite?
-6. **Maps.** Open a profile and the Radio map with internet, then in airplane mode. Do the areas
-   you viewed still show?
-7. **Where you heard them.** Turn on "Note where I hear radios", allow approximate location,
-   and move around. Do places show up on the Radio map ("Where I heard them")?
-8. **Max hops.** Set 4, check it in the Meshtastic app later, set it back.
-9. **Size test** (Diagnostics): 232 bytes sends; 233 fails with TOO_LARGE; 234 gets no reply.
-10. **Keyboard.** In a chat, does the keyboard leave the message box visible?
-11. **Range.** Walk out of Bluetooth range and back. Does it reconnect by itself?
+   Connected? Is there a quiet **Connected to …** notification?
+2. **App closed.** Swipe the app away from recent apps. Have someone message you directly and
+   in a group. Does each pop up within seconds, with your phone's usual sound?
+3. **Reply and Mark read.** With the app still closed, reply from a notification. Does the
+   other person get it? Mark the other one read. Then open the app: are your reply and both
+   messages in the chats, at the times they happened, with nothing doubled?
+4. **Restart.** Restart the phone and don't open the app. Does the **Connected** notification
+   come back, and do messages still pop up?
+5. **Range.** Walk out of Bluetooth range (or turn the radio off) for a few minutes and back.
+   Does the notification say **Waiting for …** and then **Connected** again by itself?
+6. **Bluetooth off and on.** Does it reconnect by itself after Bluetooth comes back?
+7. **Disconnect.** Tap Disconnect on the notification. Does it go away and stay away, also
+   after a restart? Connect again from the app.
+8. **Mute.** Mute a group. Does it stay silent, with the app closed too?
+9. **The second phone.** On the Pixel that showed "Alarms & reminders": does that screen stay
+   away now?
+10. **Battery.** After a day connected, check the app's battery use in Android settings.
+11. **Contacts and maps.** Save someone and give them a nickname; do notifications use the
+    nickname? Open a profile and the Radio map with internet, then in airplane mode.
+12. **Size test** (Diagnostics): 232 bytes sends; 233 fails with TOO_LARGE; 234 gets no reply.
 
 ## Build from source
 
@@ -106,14 +121,15 @@ Needs Node.js 20 or newer.
 
 ```sh
 npm ci
-npm test              # unit tests, against a simulated radio
-npm run build         # web: dist/ and release/mesh-messenger-<version>-web.zip
+npm test              # unit tests, against a simulated radio and a stand-in radio service
+npm run test:java     # the radio service's plain-Java tests (needs a JDK)
+npm run build         # web build, used by the simulator and the screen checks
 npm run sim           # the app with a simulated radio at http://localhost:8080
 npm run android:sync  # Android: dist-android/, copied into android/ by Capacitor
 ```
 
 The APK is built by GitHub Actions (`.github/workflows/android.yml`) on every push to `main` and
-on every tag such as `v0.3.0`, which also makes a GitHub Release. To build it yourself you also
+on every tag such as `v0.4.0`, which also makes a GitHub Release. To build it yourself you also
 need JDK 21 and the Android SDK: run `npm run android:sync`, then `./gradlew assembleRelease` in
 `android/`. Set `SOURCE_DATE_EPOCH` (seconds) for builds that come out the same each time.
 
@@ -151,8 +167,8 @@ src/
   ui/                               screens: chats, thread, info, profile, contacts, radio, map, diag
   core/                             network-neutral parts: chats, people, node kinds, adapter contract, log
   meshtastic/                       everything that knows Meshtastic
-    ble.js                          Web Bluetooth link (Chrome)
-    ble-native.js                   Android Bluetooth link (the Capacitor Bluetooth plugin)
+    ble.js                          Web Bluetooth link (Chrome; the simulator)
+    ble-service.js                  Android: the link through the app's radio service, and replay
     adapter.js                      handshake, frames, sending, delivery, settings, trace route
     proto.js, text.js, regions.js   protocol helpers, airtime, plain-language text, regions
     schema.gen.js                   generated from the pinned .proto files; never edit by hand
@@ -160,6 +176,8 @@ src/
   lib/                              protobuf codec, map maths, map tile cache, helpers
   pwa/                              web version: service worker, manifest, icons
 android/                            the Android app (Capacitor 8), built by GitHub Actions
+  app/src/main/java/…/radio/        the radio service (Java): Bluetooth link, packet journal,
+                                    notifications with Reply and Mark read, restart after reboot
 scripts/                            build, schema generator, protobuf updater, simulator, zip
 test/                               unit tests and the simulated radio
 vendor/meshtastic-protobufs/        pinned Meshtastic definitions (GPL-3.0)
@@ -169,8 +187,11 @@ Rules the code follows:
 
 - Screens talk only to the adapter contract. A MeshCore adapter will implement the same
   contract later; nothing outside `src/meshtastic/` knows Meshtastic details.
-- The web version has no runtime dependencies: plain JavaScript, about 60 KB compressed. The
-  Android version adds Capacitor and five plugins, about 10 KB more, left out of the web build.
+- The screens have no runtime dependencies: plain JavaScript, about 70 KB compressed. The
+  Android version adds Capacitor, three plugins (Bluetooth device picker, app, location) and the
+  app's own radio service in Java.
+- The radio service reads only what notifications need (who it's from, which chat, the text);
+  the screens decode everything else, so there is one full Meshtastic decoder.
 - No polling. The phone reads from the radio only when the radio says it has data, and takes a
   location fix only when a packet arrives.
 - Logs never hold keys, PINs, passwords, exact positions or message text.

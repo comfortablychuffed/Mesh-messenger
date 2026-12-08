@@ -163,9 +163,10 @@ export function RadioScreen(app) {
       ].join(''), 'card rows');
     }
     const appRows = [
-      `<label class="toggle"><input type="checkbox" data-pref="autoReconnect"${app.prefs.autoReconnect ? ' checked' : ''}> Reconnect by itself if the link drops</label>`,
+      // The Android app's radio service always reconnects by itself; the web page can be told not to.
+      app.platform.native ? '' : `<label class="toggle"><input type="checkbox" data-pref="autoReconnect"${app.prefs.autoReconnect ? ' checked' : ''}> Reconnect by itself if the link drops</label>`,
       `<label class="toggle"><input type="checkbox" data-pref="recordHeard"${app.prefs.recordHeard ? ' checked' : ''}> Note where I hear radios <span class="small muted">(rough location, only when a packet arrives, kept on this phone)</span></label>`,
-      app.platform.native ? navRow({ act: 'open-settings', iconName: 'bell', title: 'Notifications', sub: 'Sound, vibration and pop-ups follow your phone. Change them in Android settings.' }) : '',
+      app.platform.native ? navRow({ act: 'open-notify-settings', iconName: 'bell', title: 'Notifications', sub: 'Messages notify even when the app is closed. Sound, vibration and pop-ups follow your phone; tap to change them.' }) : '',
       navRow({ act: 'open-diag', iconName: 'pulse', title: 'Diagnostics', sub: 'Radio details, log, size test' }),
     ];
     parts += section('This app', appRows.join(''), 'card rows');
@@ -209,6 +210,9 @@ export function RadioScreen(app) {
           return true;
         case 'open-settings':
           app.platform.openSettings?.();
+          return true;
+        case 'open-notify-settings':
+          (app.platform.openNotificationSettings || app.platform.openSettings)?.();
           return true;
         case 'set-hops': {
           const n = Number(target.dataset.n);

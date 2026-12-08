@@ -149,6 +149,26 @@ export class ChatStore extends Emitter {
     this.changed(key);
   }
 
+  /** Marked read somewhere else (a notification's Mark read) at time t: only what came before counts. */
+  markReadUpTo(key, t) {
+    const chat = this.chat(key);
+    if (chat.lastRead >= t) return;
+    chat.lastRead = t;
+    this.changed(key);
+  }
+
+  /** A message sent outside the screens (a reply from a notification) couldn't go out. */
+  markFailed(id, reason = '') {
+    for (const chat of this.chats.values()) {
+      const m = chat.messages.find((x) => x.dir === 'out' && x.id === id);
+      if (!m) continue;
+      Object.assign(m, { state: 'failed', reason: reason || 'Not sent', failedAt: Date.now() });
+      this.changed(chat.key);
+      return m;
+    }
+    return null;
+  }
+
   setMeta(key, patch) {
     Object.assign(this.chat(key), patch);
     this.changed(key);
@@ -189,8 +209,10 @@ export class ChatStore extends Emitter {
         this.storage.setItem(PREFIX + this.profile, JSON.stringify({ v: 1, chats }));
       } catch {
         /* history stays in memory for this session */
+        return;
       }
     }
+    this.emit('saved');
   }
 }
 

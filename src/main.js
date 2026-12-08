@@ -13,6 +13,7 @@ import { PeopleStore } from './core/people.js';
 import { kindOf } from './core/kinds.js';
 import { MeshtasticAdapter } from './meshtastic/adapter.js';
 import { BROADCAST, PROTO_VERSION, nodeId } from './meshtastic/proto.js';
+import { sentMessage } from './meshtastic/ble-service.js';
 import { utf8Length } from './lib/util.js';
 import { fromPosition } from './lib/geo.js';
 import { platform } from './platform/index.js';
@@ -298,7 +299,6 @@ export const app = {
     if (ok) {
       toast('Location on. The app notes roughly where you are when it hears a radio.');
       locateSoon(true);
-      if (platform.keepAlive && mesh.ready) platform.keepAlive.restart?.(...keepAliveText());
     } else {
       toast('Location is off for this app, so it can\'t note where you hear radios.');
     }
@@ -510,13 +510,6 @@ mesh.on('position', ({ num, position }) => people.notePosition(num, fromPosition
 mesh.autoReconnect = app.prefs.autoReconnect;
 log.keepRaw = app.prefs.keepRaw;
 
-function keepAliveText() {
-  const s = mesh.summary();
-  const name = s?.longName || 'your radio';
-  if (mesh.state === 'ready') return [`Connected to ${name}`, 'New messages arrive while the app is in the background.'];
-  return [`Reconnecting to ${name}`, 'The Bluetooth link dropped. Trying again.'];
-}
-
 async function askNotificationsOnce() {
   if (!platform.notify || app.prefs.notifyAsked) return;
   app.prefs.notifyAsked = true;
@@ -536,10 +529,7 @@ mesh.on('state', ({ state }) => {
       app.savePrefs();
     }
     askNotificationsOnce();
-  }
-  if (platform.keepAlive) {
-    if (state === 'ready' || state === 'waiting' || state === 'reconnecting') platform.keepAlive.start(...keepAliveText());
-    else if (state === 'disconnected' || state === 'idle' || state === 'error') platform.keepAlive.stop();
+    syncNativeSoon();
   }
 });
 mesh.on('progress', (n) => {
@@ -559,6 +549,7 @@ mesh.on('nodes', () => {
 mesh.on('nodelist', () => {
   keepPositions();
   syncFavourites();
+  syncNativeSoon();
 });
 mesh.on('message', (m) => {
   followProfile();
@@ -574,8 +565,72 @@ mesh.on('delivery', (o) => store.touch(o));
 mesh.on('receipt', (r) => store.receipt(r));
 mesh.on('trace', () => app.mark('trace'));
 mesh.on('notice', (text) => toast(text));
-store.on('changed', () => app.mark('chats'));
-people.on('changed', () => app.mark('people'));
+store.on('changed', () => {
+  app.mark('chats');
+  syncNativeSoon();
+});
+// Chats saved on the phone: the radio service may drop the packets they came from.
+store.on('saved', () => transport.commit?.());
+people.on('changed', () => {
+  app.mark('people');
+  syncNativeSoon();
+});
+
+// ---- the Android radio service ---------------------------------------------------------------
+// It stays connected and notifies while these screens are closed. It hands over what it saved
+// (packets, and replies or "mark read" done from a notification) and is told what the screens
+// call each chat, so its notifications say the same.
+
+transport.on('journal', (e) => takeJournal(e));
+transport.on('log', (line) => log.info('event', `Radio service: ${line}`));
+
+function takeJournal(e) {
+  if (e.kind === 'sent') {
+    const m = sentMessage(e, mesh.radio.myNodeNum ?? 0);
+    followProfile();
+    store.add(m);
+    log.info('event', `Reply sent from a notification to ${app.nameOf(m.to)}`);
+  } else if (e.kind === 'read') {
+    store.markReadUpTo(e.key, e.t);
+  } else if (e.kind === 'failed') {
+    store.markFailed(Number(e.id) >>> 0, e.reason);
+  }
+}
+
+let syncTimer = 0;
+function syncNativeSoon() {
+  if (!platform.setChats || syncTimer) return;
+  syncTimer = setTimeout(() => {
+    syncTimer = 0;
+    syncNative();
+  }, 1500);
+}
+
+function syncNative() {
+  const chats = {};
+  for (const row of app.chatRows()) {
+    const c = { title: row.title, muted: !!row.muted };
+    if (row.kind === 'dm') {
+      const node = mesh.radio.nodes.get(row.peer);
+      // The channel a direct message goes on, as sendText picks it.
+      if (node) c.ch = mesh.encryptsDirect(row.peer) ? 0 : node.channel ?? 0;
+      if (mesh.ready) c.limit = mesh.textLimit({ to: row.peer });
+    } else if (mesh.ready) {
+      c.limit = mesh.textLimit({});
+    }
+    if (row.chat.hops) c.hops = row.chat.hops;
+    chats[row.key] = c;
+  }
+  const names = {};
+  const me = mesh.radio.myNodeNum;
+  for (const n of mesh.nodeList()) {
+    if (n.num === me) continue;
+    const name = app.nameOf(n.num);
+    if (name && !name.startsWith('!')) names[n.num] = name;
+  }
+  for (const [num, e] of people.map) if (e.nick) names[num] = e.nick;
+  platform.setChats({ myNum: me ?? 0, chats, names });
+}
 log.on('entry', () => app.mark('log'));
 
 // ---- clicks ---------------------------------------------------------------------------
@@ -701,8 +756,16 @@ app.stack = [{ name: 'chats', params: {} }];
 history.replaceState({ depth: 0 }, '');
 app.mount();
 registerServiceWorker();
-// The Android app connects to the last radio by itself; a web page has to wait for a tap.
-if (platform.native && app.prefs.lastDevice?.id && app.prefs.autoReconnect) {
+// The Android app takes in what the radio service saved while it was closed, then connects
+// to the last radio by itself; a web page has to wait for a tap.
+if (platform.native) {
+  transport.replay?.().then((n) => {
+    if (n) log.info('event', `${n} saved item${n === 1 ? '' : 's'} taken in from the radio service`);
+  }).catch((e) => log.warn('event', `Saved packets weren't read: ${e.message}`));
+  platform.onOpenChat?.((key) => app.openChat(key));
+  syncNativeSoon();
+}
+if (platform.native && app.prefs.lastDevice?.id) {
   mesh.device = app.prefs.lastDevice;
   mesh.reconnect();
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// The browser version: Web Bluetooth in Chrome, the browser's location, no system
-// notifications (a web page can't stay connected in the background, so the Android app
-// does those).
+// The browser version: Web Bluetooth in Chrome and the browser's location. Since 0.4 it is
+// kept for the simulator and the tests; people use the Android app, whose radio service stays
+// connected and notifies in the background, which a web page can't.
 
 import { BleTransport } from '../meshtastic/ble.js';
 
@@ -44,7 +44,6 @@ export function webPlatform() {
       return !!(await currentPosition(5 * 60000));
     },
     notify: null,
-    keepAlive: null,
     onBack: null,
     onResume: null,
     minimize: null,

@@ -81,8 +81,11 @@ export class MeshtasticAdapter extends NetworkAdapter {
       configMs: null, configItems: 0, nodesMs: null, nodesItems: 0, connectedAt: null, lastFrameAt: null,
     };
     this.#resetRadio();
-    transport.on('frame', (b) => this.#onFrame(b));
-    transport.on('lost', () => this.#onLost());
+    // A frame is bytes, or { bytes, t, replay } from a transport that saves packets (the
+    // Android radio service): t is when it arrived, replay that it waited while the app was closed.
+    transport.on('frame', (f) => (f instanceof Uint8Array ? this.#onFrame(f) : this.#onFrame(f.bytes, f)));
+    transport.on('lost', (info) => this.#onLost(info));
+    transport.on('back', () => this.#onBack());
     transport.on('closed', () => this.log.info('event', 'Bluetooth link closed'));
     transport.on('error', (e) => this.#onTransportError(e));
   }
@@ -157,14 +160,41 @@ export class MeshtasticAdapter extends NetworkAdapter {
       this.emit('nodes');
       if (!othersSent) this.#loadNodes();
       else this.emit('nodelist');
+      this.#replay();
     } catch (e) {
       this.log.error('event', `Could not connect: ${e.message}`, { name: e.name });
+      if (this.t.autoReconnects) {
+        // The radio service keeps the link and reconnects by itself: don't close it.
+        if (this.t.connected) this.#scheduleReconnect(); // linked, but setup failed: ask again
+        else if (e.keepsTrying !== false) this.setState('waiting', explain(e));
+        else this.setState('error', explain(e));
+        return;
+      }
       this.#closing = true;
       await this.t.close().catch(() => {});
       this.#closing = false;
       if (isReconnect && this.autoReconnect) this.#scheduleReconnect();
       else this.setState('error', explain(e));
     }
+  }
+
+  /** Take in what the radio service saved while the app was closed (after setup, so names are known). */
+  async #replay() {
+    if (!this.t.replay) return;
+    try {
+      const n = await this.t.replay();
+      if (n) this.log.info('event', `${n} saved item${n === 1 ? '' : 's'} taken in from the radio service`);
+    } catch (e) {
+      this.log.warn('event', `Saved packets weren't read: ${e.message}`);
+    }
+  }
+
+  /** The radio service got the link back by itself: set up again. */
+  #onBack() {
+    if (!this.device || BUSY.has(this.state) || this.state === 'ready' || this.state === 'disconnected') return;
+    this.log.info('event', 'The radio service reconnected');
+    this.#cancelReconnect();
+    this.#open(true);
   }
 
   /** One setup step: send want_config_id and wait for config_complete_id with the same number. */
@@ -243,7 +273,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
     this.#reconnectTimer = null;
   }
 
-  #onLost() {
+  #onLost(info) {
     if (this.#closing) return;
     const wasReady = this.state === 'ready';
     this.stats.drops++;
@@ -252,6 +282,15 @@ export class MeshtasticAdapter extends NetworkAdapter {
     // A setup step in progress fails; during connect, #open handles the retry.
     this.#configWait?.reject(new Error('Bluetooth link dropped during setup'));
     this.#failAdminWaits('The Bluetooth link dropped');
+    if (this.t.autoReconnects) {
+      // The radio service reconnects by itself and says so with 'back'.
+      if (wasReady || this.state === 'waiting' || this.state === 'error') {
+        this.#cancelReconnect();
+        if (info?.keepsTrying === false) this.setState('error', info.detail || "Couldn't connect to the radio.");
+        else this.setState('waiting', info?.detail || 'Out of range or turned off. Reconnects by itself.');
+      }
+      return;
+    }
     if (!wasReady) return;
     if (this.autoReconnect) this.#scheduleReconnect();
     else this.setState('disconnected', 'The Bluetooth link dropped.');
@@ -294,7 +333,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
 
   // ---- incoming frames ------------------------------------------------------------------
 
-  #onFrame(bytes) {
+  #onFrame(bytes, info) {
     this.stats.framesIn++;
     this.stats.bytesIn += bytes.length;
     this.stats.lastFrameAt = Date.now();
@@ -311,7 +350,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
       this.emit('progress', this.stepItems);
     }
     switch (kind) {
-      case 'packet': this.#onPacket(fr.packet, bytes); break;
+      case 'packet': this.#onPacket(fr.packet, bytes, info); break;
       case 'my_info': this.#onMyInfo(fr.my_info); break;
       case 'node_info': this.#onNodeInfo(fr.node_info); break;
       case 'config': this.#onConfig(fr.config); break;
@@ -433,12 +472,14 @@ export class MeshtasticAdapter extends NetworkAdapter {
     else this.#delivery(o, 'failed', code);
   }
 
-  #onPacket(p, raw) {
+  #onPacket(p, raw, info) {
     const from = (p.from ?? 0) >>> 0;
     const to = (p.to ?? 0) >>> 0;
     const ch = p.channel ?? 0;
     const hops = p.hop_start ? p.hop_start - (p.hop_limit ?? 0) : undefined;
-    const now = Math.floor(Date.now() / 1000);
+    // When the phone got it: now, or when the radio service saved it while the app was closed.
+    const gotAt = info?.t ?? Date.now();
+    const now = Math.floor(gotAt / 1000);
     const held = p.rx_time && now - p.rx_time > LATE_SECONDS ? now - p.rx_time : 0;
     // For a packet the node couldn't decrypt, "channel" is a hash of the channel, not an index.
     const parts = [`from ${this.nameOf(from)}`, `to ${to === BROADCAST ? 'everyone' : this.nameOf(to)}`, p.decoded ? `channel ${ch}` : `channel hash ${ch}`];
@@ -447,8 +488,9 @@ export class MeshtasticAdapter extends NetworkAdapter {
     if (p.rx_rssi) parts.push(`RSSI ${p.rx_rssi} dBm`);
     if (p.via_mqtt) parts.push('via MQTT');
     if (held) parts.push(`held on the node for ${duration(held * 1000)}`);
+    if (info?.replay) parts.push(`saved by the radio service at ${new Date(gotAt).toLocaleTimeString()}`);
     const meta = parts.join(', ');
-    const fresh = from === this.radio.myNodeNum ? true : this.#heard(from, p, hops, held);
+    const fresh = from === this.radio.myNodeNum ? true : this.#heard(from, p, hops, held, info);
 
     if (!p.decoded) {
       this.log.info('rx', `Encrypted packet ${meta} (no key for it here)`, logPacket(p), raw);
@@ -457,7 +499,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
     }
     const portNum = p.decoded.portnum ?? 0;
     const payload = p.decoded.payload ?? new Uint8Array(0);
-    if (portNum === PORT.TEXT) return this.#onText(p, from, to, ch, hops, payload, meta, raw, held);
+    if (portNum === PORT.TEXT) return this.#onText(p, from, to, ch, hops, payload, meta, raw, held, gotAt, !!info?.replay);
     if (portNum === PORT.ROUTING) return this.#onRouting(p, from, payload, raw);
     if (portNum === PORT.ADMIN && from === this.radio.myNodeNum) return this.#onAdmin(p, payload, raw);
     if (portNum === PORT.TRACEROUTE && this.#traceWaits.has((p.decoded.request_id ?? 0) >>> 0)) return this.#onTrace(p, payload, meta, raw);
@@ -487,7 +529,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
     this.emit('nodes');
   }
 
-  #onText(p, from, to, ch, hops, payload, meta, raw, held) {
+  #onText(p, from, to, ch, hops, payload, meta, raw, held, gotAt = Date.now(), replayed = false) {
     const id = (p.id ?? 0) >>> 0;
     if (this.messages.some((m) => m.dir === 'in' && m.id === id && m.from === from)) {
       this.log.debug('rx', `Duplicate text ${packetId(id)} ignored`);
@@ -495,12 +537,13 @@ export class MeshtasticAdapter extends NetworkAdapter {
     }
     const m = {
       id, dir: from === this.radio.myNodeNum ? 'out' : 'in', from, to, channel: ch,
-      text: utf8Decode.decode(payload), bytes: payload.length, t: Date.now(), rxTime: p.rx_time || 0,
+      text: utf8Decode.decode(payload), bytes: payload.length, t: gotAt, rxTime: p.rx_time || 0,
       held, dm: to !== BROADCAST, hops, snr: p.rx_snr, rssi: p.rx_rssi, viaMqtt: !!p.via_mqtt, pkc: !!p.pki_encrypted,
       hopStart: p.hop_start || 0, hopLimit: p.hop_limit ?? 0, relay: p.relay_node || 0,
       transport: p.transport_mechanism === undefined ? '' : pb.enumName('MeshPacket.TransportMechanism', p.transport_mechanism),
       replyId: (p.decoded.reply_id ?? 0) >>> 0, emoji: !!p.decoded.emoji,
     };
+    if (replayed) m.replayed = true; // saved by the radio service while the app was closed
     this.#keep(m);
     this.log.info('rx', `Text ${meta}, ${payload.length} B, id ${packetId(id)}`, logPacket(p), raw);
     this.emit('message', m);
@@ -637,16 +680,17 @@ export class MeshtasticAdapter extends NetworkAdapter {
    * app was connected, each with its original receive time, so an older packet must not
    * move "last heard", signal or hop count backwards. Returns false for such a packet.
    */
-  #heard(num, p, hops, held) {
+  #heard(num, p, hops, held, info) {
     const n = this.#node(num);
-    const t = p.rx_time || Math.floor(Date.now() / 1000);
+    const t = p.rx_time || Math.floor((info?.t ?? Date.now()) / 1000);
     if (n.last_heard && t < n.last_heard) return false;
     n.last_heard = t;
     if (p.rx_snr) n.snr = p.rx_snr;
     if (hops !== undefined && hops >= 0) n.hops_away = hops;
     n.via_mqtt = !!p.via_mqtt;
-    // Heard over the air just now: the app may note where the phone is.
-    if (!held && !p.via_mqtt) this.emit('heard', { num, hops, snr: p.rx_snr, rssi: p.rx_rssi });
+    // Heard over the air just now: the app may note where the phone is. Not for a packet saved
+    // while the app was closed: the phone may have moved since.
+    if (!held && !p.via_mqtt && !info?.replay) this.emit('heard', { num, hops, snr: p.rx_snr, rssi: p.rx_rssi });
     return true;
   }
 
@@ -1037,6 +1081,7 @@ function logPacket(p) {
 
 /** Turn a browser error into something a person can act on. */
 export function explain(e) {
+  if (e.name === 'ServiceError') return e.message; // already written for people
   const text = `${e.name}: ${e.message}`;
   if (e.name === 'SecurityError') return 'Chrome blocked Bluetooth. Open the page over https and tap Connect.';
   if (e.name === 'TimeoutError') return 'The node stopped answering. Move closer or restart the node, then try again.';
