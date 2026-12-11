@@ -113,11 +113,13 @@ export function RadioScreen(app) {
     const st = radioStatus(app);
     el.querySelector('.banners').innerHTML = bannerHtml(statusBanner(app));
 
+    // syncing: the radio service kept the link while the app was closed; settings are re-read quietly.
+    const up = live || mesh.state === 'syncing';
     let action;
-    if (live || mesh.state === 'waiting') action = '<button type="button" class="btn small" data-act="disconnect">Disconnect</button>';
-    else if (['picking', 'connecting', 'configuring', 'reconnecting'].includes(mesh.state)) action = '<button type="button" class="btn small" disabled>Connecting</button>';
+    if (up || mesh.state === 'waiting') action = '<button type="button" class="btn small" data-act="disconnect">Disconnect</button>';
+    else if (['picking', 'checking', 'connecting', 'configuring', 'reconnecting'].includes(mesh.state)) action = '<button type="button" class="btn small" disabled>Connecting</button>';
     else action = `<button type="button" class="btn small primary" data-act="${mesh.device ? 'reconnect' : 'connect'}">Connect</button>`;
-    const statusText = live ? 'Connected · Bluetooth' : st.label;
+    const statusText = up ? 'Connected · Bluetooth' : mesh.state === 'checking' ? 'Connecting' : st.label;
     const name = s?.longName || mesh.device?.name || 'No radio yet';
     let tiles = '';
     if (s) {
@@ -161,6 +163,20 @@ export function RadioScreen(app) {
         navRow({ iconName: 'cloud', title: 'Internet upload', sub: s.okToMqtt ? 'On: gateways may post your messages online' : 'Off: your messages are marked not for the internet', subCls: s.okToMqtt ? 'warn' : '' }),
         navRow({ iconName: 'lock', title: 'Bluetooth PIN', sub: pin, subCls: pinCls }),
       ].join(''), 'card rows');
+    }
+    const bg = app.platform.native ? app.ui.background : null;
+    if (bg) {
+      // With the battery set to Unrestricted, the radio service may start again by itself if
+      // Android ended the app. Without it, Android 12 and later don't allow that.
+      const rows = [bg.unrestricted
+        ? navRow({ iconName: 'battery', title: 'Battery: Unrestricted', sub: 'Android lets the app keep your radio connected, and start again by itself if it was stopped.' })
+        : navRow({ act: 'allow-background', iconName: 'battery', title: 'Battery: Optimized', sub: 'Android may stop the app to save battery, and then messages stop arriving. Tap to let it run in the background.', subCls: 'warn' })];
+      if (bg.canFixUnused) {
+        rows.push(bg.unusedPause
+          ? navRow({ act: 'open-unused-settings', iconName: 'clock', title: 'Manage app if unused: On', sub: "If you don't open the app for a few months, Android may take away its permissions and stop its notifications. Tap to turn it off.", subCls: 'warn' })
+          : navRow({ iconName: 'clock', title: 'Manage app if unused: Off', sub: "Android keeps the app's permissions even if you don't open it for a while." }));
+      }
+      parts += section('Staying connected', rows.join(''), 'card rows');
     }
     const appRows = [
       // The Android app's radio service always reconnects by itself; the web page can be told not to.

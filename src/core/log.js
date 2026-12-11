@@ -34,6 +34,24 @@ export function redact(value, key) {
   return value;
 }
 
+/**
+ * Log entries as plain text, one line each, with a "--- Thu Dec 10 2026 ---" line wherever the
+ * day changes, so a log that spans days (the app stays open for days) reads right.
+ */
+export function logText(entries, headerLines = []) {
+  const lines = [...headerLines, ''];
+  let day = '';
+  for (const e of entries || []) {
+    const d = new Date(e.t).toDateString();
+    if (d !== day) {
+      day = d;
+      lines.push(`--- ${d} ---`);
+    }
+    lines.push(`${clock(e.t)} ${String(e.level || 'info').toUpperCase().padEnd(5)} ${String(e.kind || '').padEnd(5)} ${e.text}`);
+  }
+  return lines.join('\n');
+}
+
 export class Log extends Emitter {
   constructor(max = 3000) {
     super();
@@ -69,11 +87,7 @@ export class Log extends Emitter {
 
   /** Plain text for pasting into a chat or an issue. */
   toText(headerLines = []) {
-    const lines = [...headerLines, ''];
-    for (const e of this.entries) {
-      lines.push(`${clock(e.t)} ${e.level.toUpperCase().padEnd(5)} ${e.kind.padEnd(5)} ${e.text}`);
-    }
-    return lines.join('\n');
+    return logText(this.entries, headerLines);
   }
 
   /**

@@ -50,7 +50,9 @@ const SNR_UNKNOWN = -128; // RouteDiscovery: INT8_MIN marks a hop whose SNR wasn
 const RANK = { sending: 0, queued: 1, relayed: 2, delivered: 3 };
 const STAMP = { queued: 'queuedAt', relayed: 'relayedAt', delivered: 'deliveredAt', failed: 'failedAt', noreply: 'noreplyAt' };
 const MAX_MESSAGES = 2000; // kept in memory per session; storage comes in a later version
-const BUSY = new Set(['picking', 'connecting', 'configuring', 'reconnecting']);
+// checking: asking the Android radio service whether it holds the link already (a moment).
+// syncing: it does, so the app is connected and only reads the radio's settings again, quietly.
+const BUSY = new Set(['picking', 'checking', 'connecting', 'configuring', 'syncing', 'reconnecting']);
 
 export class MeshtasticAdapter extends NetworkAdapter {
   #configWait = null;
@@ -75,6 +77,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
     this.outbox = new Map();
     this.traces = new Map(); // node number → latest trace route result
     this.nodesLoading = false;
+    this.settingsLoading = false; // step 1 is running: the radio's settings are half loaded
     this.stepItems = 0;
     this.stats = {
       framesIn: 0, bytesIn: 0, framesOut: 0, bytesOut: 0, drops: 0, reconnects: 0,
@@ -148,10 +151,20 @@ export class MeshtasticAdapter extends NetworkAdapter {
   }
 
   async #open(isReconnect) {
-    this.setState(isReconnect ? 'reconnecting' : 'connecting');
+    // The Android radio service keeps the link while the app is closed. If it holds it now, the
+    // app is connected at once and only reads the radio's settings again, without "Connecting".
+    let up = false;
+    if (this.t.linkedTo) {
+      this.setState('checking');
+      up = await within(this.t.linkedTo(this.device).catch(() => false), 2000, false);
+    }
+    const connecting = isReconnect ? 'reconnecting' : 'connecting';
+    this.setState(up ? 'syncing' : connecting);
     try {
-      await this.t.open(this.device);
-      this.setState('configuring');
+      // The link may drop in the moment between: then it is a real connect after all.
+      const wasUp = (await this.t.open(this.device, { onConnecting: () => this.state === 'syncing' && this.setState(connecting) })) === true;
+      const next = wasUp ? 'syncing' : 'configuring';
+      if (this.state !== next) this.setState(next);
       const othersSent = await this.#loadSettings();
       this.reconnectAttempt = 0;
       this.stats.connectedAt = Date.now();
@@ -223,7 +236,12 @@ export class MeshtasticAdapter extends NetworkAdapter {
   /** Step 1. Returns true when the node also sent its node list (older firmware). */
   async #loadSettings() {
     const started = Date.now();
-    await this.#configStep(NONCE_SETTINGS, this.opts.configTimeoutMs);
+    this.settingsLoading = true;
+    try {
+      await this.#configStep(NONCE_SETTINGS, this.opts.configTimeoutMs);
+    } finally {
+      this.settingsLoading = false;
+    }
     this.stats.configMs = Date.now() - started;
     this.stats.configItems = this.stepItems;
     const othersSent = this.othersInStep > 0;
@@ -488,7 +506,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
     if (p.rx_rssi) parts.push(`RSSI ${p.rx_rssi} dBm`);
     if (p.via_mqtt) parts.push('via MQTT');
     if (held) parts.push(`held on the node for ${duration(held * 1000)}`);
-    if (info?.replay) parts.push(`saved by the radio service at ${new Date(gotAt).toLocaleTimeString()}`);
+    if (info?.replay) parts.push(`saved by the radio service ${savedAtText(gotAt)}`);
     const meta = parts.join(', ');
     const fresh = from === this.radio.myNodeNum ? true : this.#heard(from, p, hops, held, info);
 
@@ -1077,6 +1095,24 @@ function logPacket(p) {
   if (decoded) out.decoded = { ...decoded, payload: decoded.payload ? `<${decoded.payload.length} bytes>` : undefined };
   if (encrypted) out.encrypted = `<${encrypted.length} bytes>`;
   return out;
+}
+
+/** The promise's value, or fallback if it takes longer than ms. */
+function within(promise, ms, fallback) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/** "at 2:59:56 PM", with the day when it isn't today ("on Wed 12/9 at 2:59:56 PM"), so a log read later is clear. */
+export function savedAtText(ms, now = Date.now()) {
+  const d = new Date(ms);
+  const time = d.toLocaleTimeString();
+  if (d.toDateString() === new Date(now).toDateString()) return `at ${time}`;
+  const day = d.toLocaleDateString(undefined, { weekday: 'short', month: 'numeric', day: 'numeric' });
+  return `on ${day} at ${time}`;
 }
 
 /** Turn a browser error into something a person can act on. */

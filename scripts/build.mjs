@@ -116,6 +116,17 @@ const jsGz = gzipSync(appJs).length;
 if (jsGz > BUDGET_GZIP) console.warn(`WARNING: app.js is ${jsGz} B gzipped, over the ${BUDGET_GZIP} B budget`);
 
 if (ANDROID) {
+  // The app's web view adds "MeshMessenger/<version>" to its user agent (shown in the log's
+  // header). Kept in step with package.json here, before `cap sync` copies the config.
+  const capPath = join(ROOT, 'capacitor.config.json');
+  const capText = readFileSync(capPath, 'utf8');
+  const cap = JSON.parse(capText);
+  const ua = `MeshMessenger/${version}`;
+  if (cap.android?.appendUserAgent !== ua) {
+    cap.android = { ...cap.android, appendUserAgent: ua };
+    writeFileSync(capPath, `${JSON.stringify(cap, null, 2)}\n`);
+    console.log(`config   capacitor.config.json: appendUserAgent ${ua}`);
+  }
   console.log(`\nbuild    ${buildId} (${builtAt}) for Android`);
   console.log('next     npx cap sync android, then build the app in android/ (GitHub does this on every release)');
   process.exit(0);

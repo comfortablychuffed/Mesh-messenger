@@ -5,12 +5,16 @@
 // link whether or not these screens are open, reconnects by itself, saves every packet in a
 // journal until the screens have taken it in, and posts message notifications. This transport:
 //  - picks a radio with Android's Bluetooth list (the @capacitor-community/bluetooth-le plugin)
-//  - asks the service to connect; open() resolves once the link is up
+//  - asks the service to connect; open() resolves once the link is up (true if it already was:
+//    the service kept it while the app was closed, so the app is connected at once)
 //  - passes frames on; packets carry their journal number (seq) and the time the service got them
 //  - replay() hands over what the journal holds that these screens haven't taken in yet: packets
 //    that arrived while the app was closed, and replies or "mark read" done from a notification.
 //    Live packets wait until the first replay, so everything arrives once and in order.
 //  - commit() tells the service what the screens saved, so it can drop it
+//
+//  - passes on the service's log: its lines are numbered and kept in a file on the phone, so
+//    lines written while the app was closed show once, when it opens
 //
 // Events: frame ({bytes, t, seq, replay}), lost ({detail, keepsTrying}), back (the service
 // reconnected by itself), closed, journal (entry), log (line from the service)
@@ -20,6 +24,7 @@ import { UUID } from './ble.js';
 
 const OPEN_TIMEOUT_MS = 150000; // a connect (30 s), pairing (90 s) and setup
 const SEQ_KEY = 'mm.radio.seq';
+const LOG_SEQ_KEY = 'mm.radio.logSeq';
 const HOLD_MAX_MS = 60000;
 const ATTEMPT = new Set(['connecting', 'setting-up', 'pairing']);
 
@@ -68,6 +73,9 @@ export class ServiceTransport extends Emitter {
   #holdSince = Date.now();
   #held = [];
   #closing = false;
+  #logSeen = 0;
+  #logHolding = true;
+  #logHeld = [];
 
   /**
    * @param log   the app's log
@@ -83,6 +91,7 @@ export class ServiceTransport extends Emitter {
     this.#storage = storage;
     this.#saved = Number(storage?.getItem(SEQ_KEY)) || 0;
     this.#seq = this.#saved;
+    this.#logSeen = Number(storage?.getItem(LOG_SEQ_KEY)) || 0;
   }
 
   static support() {
@@ -105,7 +114,7 @@ export class ServiceTransport extends Emitter {
         r.addListener('frame', (e) => this.#onFrame(e)),
         r.addListener('state', (e) => this.#onState(e)),
         r.addListener('journal', (e) => this.#take(e.entry)),
-        r.addListener('log', (e) => this.emit('log', e.line)),
+        r.addListener('log', (e) => this.#onLog(e)),
       ]);
     }
     return this.#listening;
@@ -130,22 +139,36 @@ export class ServiceTransport extends Emitter {
     }
   }
 
-  /** Connect (or find the service already connected). Resolves when the link is up. */
-  async open(device) {
+  /** Whether the service holds the link to this radio right now. A quick question; it connects nothing. */
+  async linkedTo(device) {
+    await this.#listen();
+    const st = await this.#radio.status();
+    this.#state = st.state;
+    return !!(st.running && st.state === 'linked' && same(st.deviceId, device?.id));
+  }
+
+  /**
+   * Connect (or find the service already connected). Resolves when the link is up: true if it
+   * already was, so the radio only needs its settings read again, not a new connection.
+   * onConnecting runs when a real connect starts.
+   */
+  async open(device, { onConnecting } = {}) {
     await this.#listen();
     this.#closing = false;
     const st = await this.#radio.status();
     this.#state = st.state;
     if (st.running && st.state === 'linked' && same(st.deviceId, device.id)) {
       this.#linked = true;
-      return;
+      return true;
     }
     this.#linked = false;
+    onConnecting?.();
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.#finishOpen(serviceError('The radio did not answer. It connects by itself when it is in range.', true)), OPEN_TIMEOUT_MS);
       this.#opening = { resolve, reject, timer, tried: false };
       this.#radio.connect({ deviceId: device.id, name: device.name || '' }).catch((e) => this.#finishOpen(serviceError(e?.message || String(e), false)));
     });
+    return false;
   }
 
   #finishOpen(err) {
@@ -247,8 +270,10 @@ export class ServiceTransport extends Emitter {
    */
   async replay() {
     await this.#listen();
-    const res = await this.#radio.attach({ fromSeq: this.#seq });
-    for (const line of res.log || []) this.emit('log', line);
+    const res = await this.#radio.attach({ fromSeq: this.#seq, logFrom: this.#logSeen });
+    if (res.logReset) this.#logSeen = 0;
+    for (const l of res.log || []) this.#showLog(l);
+    this.#releaseLog();
     if (res.reset) {
       this.#seq = 0;
       this.#saved = 0;
@@ -275,6 +300,43 @@ export class ServiceTransport extends Emitter {
       if (h.frame) this.emit('frame', h.frame);
       else this.#emitEntry(h.entry, false);
     }
+  }
+
+  /** A line from the service's log. Until the first replay, live lines wait, so the log stays in order. */
+  #onLog(e) {
+    if (this.#logHolding && Date.now() - this.#holdSince < HOLD_MAX_MS) {
+      this.#logHeld.push(e);
+      return;
+    }
+    this.#releaseLog();
+    this.#showLog(e);
+  }
+
+  #releaseLog() {
+    if (!this.#logHolding) return;
+    this.#logHolding = false;
+    const held = this.#logHeld.sort((a, b) => (Number(a?.n) || 0) - (Number(b?.n) || 0));
+    this.#logHeld = [];
+    for (const l of held) this.#showLog(l);
+  }
+
+  /** Each numbered line shows once, also across app restarts; an unnumbered one (older service) always. */
+  #showLog(l) {
+    if (typeof l === 'string') {
+      this.emit('log', l);
+      return;
+    }
+    const n = Number(l?.n) || 0;
+    if (n) {
+      if (n <= this.#logSeen) return;
+      this.#logSeen = n;
+      try {
+        this.#storage?.setItem(LOG_SEQ_KEY, String(n));
+      } catch {
+        /* the line may show again next time */
+      }
+    }
+    this.emit('log', l?.line ?? '');
   }
 
   /** The screens saved everything taken in so far: the service may drop it. */

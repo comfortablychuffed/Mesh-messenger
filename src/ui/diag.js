@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Diagnostics: everything the connection test of version 0.1 showed, moved out of the way
 // of the chats. Radio details, session numbers, the size test and the log, which is also
-// kept on the phone so it survives a reload or Chrome closing the page.
+// kept on the phone so it survives a reload or Chrome closing the page. The Android app shares
+// the log through Android's share sheet (a WebView can't download files); the web page downloads it.
 
 import { BROADCAST } from '../meshtastic/proto.js';
 import { errorText } from '../meshtastic/text.js';
+import { logText } from '../core/log.js';
 import { esc, duration, clock, fillToBytes } from '../lib/util.js';
 import { icon, toast } from './common.js';
 
@@ -59,14 +61,15 @@ function headerLines(app) {
   const s = app.mesh.summary();
   return [
     `Mesh Messenger ${app.version} (built ${app.built || 'dev'}), Meshtastic protobufs ${app.protobufs}`,
+    `Log taken ${new Date().toLocaleString()}`,
     `Browser: ${navigator.userAgent}`,
     s ? `Node: ${s.hardware}, firmware ${s.firmware}, region ${s.region}, preset ${s.preset}, role ${s.role}, pairing ${s.pairing}` : 'Node: not connected',
     `Session: ${statsLine(app.mesh)}`,
   ];
 }
 
-function downloadText(text, name) {
-  const blob = new Blob([text], { type: 'application/json' });
+function downloadText(text, name, type = 'application/json') {
+  const blob = new Blob([text], { type });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
@@ -74,6 +77,32 @@ function downloadText(text, name) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+
+/** The previous session's log (kept as JSON on the phone) as the same plain text as Copy log. */
+export function previousLogText(json) {
+  const p = JSON.parse(json);
+  const s = p.summary;
+  const head = [
+    `Mesh Messenger ${p.app || '?'} (built ${p.built || 'dev'}), Meshtastic protobufs ${p.protobufs || '?'} · previous session`,
+    `Log saved ${p.exportedAt ? new Date(p.exportedAt).toLocaleString() : '?'}`,
+    `Browser: ${p.userAgent || '?'}`,
+    s ? `Node: ${s.hardware}, firmware ${s.firmware}, region ${s.region}, preset ${s.preset}, role ${s.role}, pairing ${s.pairing}` : 'Node: not connected',
+  ];
+  return logText(p.entries || [], head);
+}
+
+/** Android: the share sheet; a web page: a download. */
+async function giveFile(app, text, name, type) {
+  if (app.platform.shareText) {
+    try {
+      await app.platform.shareText(name, text);
+    } catch (e) {
+      toast(`Couldn't share the log: ${e.message}`);
+    }
+    return;
+  }
+  downloadText(text, name, type);
 }
 
 function stamp(d = new Date()) {
@@ -87,6 +116,7 @@ const STATE_TEXT = { sending: 'sending', waiting: 'waiting', queued: 'your radio
 
 export function DiagnosticsScreen(app) {
   const { mesh, log } = app;
+  const share = !!app.platform.shareText;
   const el = document.createElement('div');
   el.className = 'screen';
   el.innerHTML = `<div class="bar"><button type="button" class="icon-btn" data-act="back" aria-label="Back">${icon('back', 's24')}</button><h1>Diagnostics</h1></div>
@@ -101,12 +131,12 @@ export function DiagnosticsScreen(app) {
       </div></section>
       <section class="section"><h2>Log</h2><div class="card">
         <p class="small muted stats"></p>
-        <div class="row-gap sp-top"><button type="button" class="btn small" data-act="copy-log">Copy log</button><button type="button" class="btn small" data-act="download-log">Download log</button><button type="button" class="btn small" data-act="clear-log">Clear</button></div>
+        <div class="row-gap sp-top"><button type="button" class="btn small" data-act="copy-log">Copy log</button><button type="button" class="btn small" data-act="download-log">${share ? 'Share log' : 'Download log'}</button><button type="button" class="btn small" data-act="clear-log">Clear</button></div>
         <label class="sr" for="log-filter">Show</label>
         <select id="log-filter" class="sp-top"><option value="all">Everything</option><option value="event">Connection events</option><option value="rx">Received from the radio</option><option value="tx">Sent to the radio</option><option value="app">App events</option><option value="problem">Warnings and errors</option></select>
         <label class="toggle"><input type="checkbox" id="opt-raw"> Keep raw frames in the log</label>
         <p class="small muted">The log hides keys, PINs and passwords, rounds positions to about 11 km and leaves out message text. Raw frames contain all of it, so leave them off unless asked. The log is also kept on this phone.</p>
-        <div class="prev-log note-box sp-top" hidden><span></span><div class="row-gap sp-top"><button type="button" class="btn small" data-act="download-prev-log">Download previous log</button></div></div>
+        <div class="prev-log note-box sp-top" hidden><span></span><div class="row-gap sp-top"><button type="button" class="btn small" data-act="download-prev-log">${share ? 'Share previous log' : 'Download previous log'}</button></div></div>
       </div></section>
       <ol class="log sp-top"></ol>
     </div></div>`;
@@ -255,11 +285,13 @@ export function DiagnosticsScreen(app) {
           return true;
         }
         case 'copy-log':
-          navigator.clipboard.writeText(log.toText(headerLines(app))).then(() => toast('Log copied'), () => toast("Couldn't copy. Use Download log instead."));
+          navigator.clipboard.writeText(log.toText(headerLines(app))).then(() => toast('Log copied'), () => toast(`Couldn't copy. Use ${share ? 'Share' : 'Download'} log instead.`));
           return true;
         case 'download-log':
           saveLog(app);
-          downloadText(log.toJSON(logMeta(app)), `mesh-messenger-log-${stamp()}.json`);
+          // Android: the same text as Copy log, as a file to send or save. Web: the full JSON.
+          if (share) giveFile(app, log.toText(headerLines(app)), `mesh-messenger-log-${stamp()}.txt`, 'text/plain');
+          else giveFile(app, log.toJSON(logMeta(app)), `mesh-messenger-log-${stamp()}.json`);
           return true;
         case 'download-prev-log': {
           let text = null;
@@ -268,8 +300,19 @@ export function DiagnosticsScreen(app) {
           } catch {
             /* storage unavailable */
           }
+          const when = stamp(prevLog?.when ? new Date(prevLog.when) : new Date());
           if (!text) toast('The saved log is no longer there.');
-          else downloadText(text, `mesh-messenger-log-previous-${stamp(prevLog?.when ? new Date(prevLog.when) : new Date())}.json`);
+          else if (share) {
+            let plain;
+            try {
+              plain = previousLogText(text);
+            } catch {
+              plain = text; // not readable as a log: share it as it is
+            }
+            giveFile(app, plain, `mesh-messenger-log-previous-${when}.txt`, 'text/plain');
+          } else {
+            giveFile(app, text, `mesh-messenger-log-previous-${when}.json`);
+          }
           return true;
         }
         case 'clear-log':

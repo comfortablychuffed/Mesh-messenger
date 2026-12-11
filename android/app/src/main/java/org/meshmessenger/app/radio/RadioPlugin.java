@@ -2,11 +2,15 @@
 package org.meshmessenger.app.radio;
 
 import android.Manifest;
+import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -16,12 +20,16 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * The screens' side of the radio service (src/meshtastic/ble-service.js, src/platform/native.js).
  *
  * Events: frame {data: base64 FromRadio, seq, t}, state {state, detail}, journal {entry},
- * log {line}, openChat {key} (a message notification was tapped).
+ * log {n, line}, openChat {key} (a message notification was tapped).
  * Journal entries: {seq, t, kind: rx|sent|read|failed, ...} (see entryJson).
  */
 @CapacitorPlugin(
@@ -30,7 +38,17 @@ import com.getcapacitor.annotation.PermissionCallback;
 )
 public class RadioPlugin extends Plugin implements RadioHub.UiListener {
     static final String NOTIFICATIONS = "notifications";
-    private boolean logSent;
+
+    /**
+     * Android ended the WebView that shows the screens (to free memory, or it crashed). The
+     * activity closes or opens again with new screens; the radio service carries on.
+     */
+    public static void screensGone(boolean crashed, boolean reopening) {
+        RadioHub.screensClosed(); // first: nothing more goes to the dead screens, this line included
+        RadioHub.log("The app's screens " + (crashed ? "crashed" : "were ended by Android to free memory")
+            + (reopening ? "; opening them again" : "; they open again when you open the app")
+            + ". The radio stays connected.");
+    }
 
     @Override
     public void load() {
@@ -129,7 +147,10 @@ public class RadioPlugin extends Plugin implements RadioHub.UiListener {
 
     // ---- packets ----------------------------------------------------------------------------------
 
-    /** Everything saved after fromSeq, oldest first, and the service's log the first time. */
+    /**
+     * Everything saved after fromSeq, oldest first, and the service's log lines after logFrom
+     * (each {n, line}), so lines written while the app was closed show once.
+     */
     @PluginMethod
     public void attach(PluginCall call) {
         RadioHub.listener = this;
@@ -143,12 +164,17 @@ public class RadioPlugin extends Plugin implements RadioHub.UiListener {
         JSObject o = status();
         o.put("entries", entries);
         o.put("reset", reset);
-        if (!logSent) {
-            JSArray log = new JSArray();
-            for (String line : RadioHub.logLines()) log.put(line);
-            o.put("log", log);
-            logSent = true;
+        long logFrom = number(call, "logFrom");
+        boolean logReset = logFrom > RadioHub.logLast(); // the log file was cleared: start over
+        JSArray log = new JSArray();
+        for (RadioLog.Line l : RadioHub.logSince(logReset ? 0 : logFrom)) {
+            JSObject line = new JSObject();
+            line.put("n", l.n);
+            line.put("line", l.text);
+            log.put(line);
         }
+        o.put("log", log);
+        o.put("logReset", logReset);
         call.resolve(o);
     }
 
@@ -247,6 +273,114 @@ public class RadioPlugin extends Plugin implements RadioHub.UiListener {
         }
     }
 
+    // ---- staying connected: Android's battery and unused-app settings ----------------------------
+
+    /**
+     * unrestricted: Android won't hold the app back to save battery (needed for the radio
+     * service to start again by itself after Android ended it). unusedPause: "Pause app activity
+     * if unused" is on. canFixUnused: Android 11 or later, where that setting exists.
+     */
+    @PluginMethod
+    public void backgroundStatus(PluginCall call) {
+        call.resolve(backgroundState());
+    }
+
+    private JSObject backgroundState() {
+        Context ctx = getContext();
+        JSObject o = new JSObject();
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        o.put("unrestricted", pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName()));
+        boolean pause = false;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                pause = !ctx.getPackageManager().isAutoRevokeWhitelisted();
+            } catch (RuntimeException ignored) {
+                // unknown: say nothing
+            }
+        }
+        o.put("unusedPause", pause);
+        o.put("canFixUnused", Build.VERSION.SDK_INT >= 30);
+        return o;
+    }
+
+    /** Android's "Let app always run in background?" question; its battery list if that can't open. */
+    @PluginMethod
+    public void allowBackground(PluginCall call) {
+        Context ctx = getContext();
+        RadioHub.log("Asking Android to let the app run in the background");
+        Intent ask = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + ctx.getPackageName()))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            ctx.startActivity(ask);
+            call.resolve();
+            return;
+        } catch (RuntimeException e) {
+            // some phones leave the question out
+        }
+        try {
+            ctx.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            call.resolve();
+        } catch (RuntimeException e) {
+            call.reject("Couldn't open the battery settings: " + e.getMessage());
+        }
+    }
+
+    /** Android's "Pause app activity if unused" setting for this app (Android 11 and later). */
+    @PluginMethod
+    public void openUnusedSettings(PluginCall call) {
+        Context ctx = getContext();
+        Uri pkg = Uri.parse("package:" + ctx.getPackageName());
+        Intent i = Build.VERSION.SDK_INT >= 30
+            ? new Intent(Intent.ACTION_AUTO_REVOKE_PERMISSIONS, pkg)
+            : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg);
+        try {
+            ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            call.resolve();
+        } catch (RuntimeException e) {
+            try {
+                ctx.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                call.resolve();
+            } catch (RuntimeException e2) {
+                call.reject("Couldn't open settings: " + e2.getMessage());
+            }
+        }
+    }
+
+    // ---- sharing a log -------------------------------------------------------------------------------
+
+    /** Saves text as a file and opens Android's share sheet for it: {name, text}. */
+    @PluginMethod
+    public void shareText(PluginCall call) {
+        Context ctx = getContext();
+        String name = call.getString("name", "mesh-messenger-log.txt");
+        if (name == null || name.isEmpty()) name = "mesh-messenger-log.txt";
+        name = name.replaceAll("[^A-Za-z0-9._-]", "_");
+        String text = call.getString("text", "");
+        if (text == null) text = "";
+        try {
+            File dir = new File(ctx.getCacheDir(), "shared");
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no folder for the file");
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) f.delete(); // only the newest shared file is kept
+            File file = new File(dir, name);
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            }
+            Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", file);
+            Intent send = new Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .putExtra(Intent.EXTRA_SUBJECT, name)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri(name, uri)); // so the app it goes to may read the file
+            Intent chooser = Intent.createChooser(send, "Share log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(chooser);
+            call.resolve();
+        } catch (IOException | RuntimeException e) {
+            call.reject("Couldn't share the log: " + e.getMessage());
+        }
+    }
+
     // ---- from the service --------------------------------------------------------------------------
 
     @Override
@@ -274,8 +408,9 @@ public class RadioPlugin extends Plugin implements RadioHub.UiListener {
     }
 
     @Override
-    public void onLog(String line) {
+    public void onLog(long n, String line) {
         JSObject o = new JSObject();
+        o.put("n", n);
         o.put("line", line);
         notifyListeners("log", o);
     }

@@ -21,6 +21,8 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.Message;
 import android.os.PowerManager;
 import java.util.ArrayDeque;
 import java.util.Locale;
@@ -75,6 +77,7 @@ final class RadioLink {
     private static final long REARM_MS = 10 * 60000; // re-arm a background connect that waited this long
     private static final int MTU = 512;
 
+    private static final String P_LINKED_ONCE = "linkedOnce";
     private static final int STEP_NONE = 0;
     private static final int STEP_DISCOVER = 1;
     private static final int STEP_BOND = 2;
@@ -116,6 +119,7 @@ final class RadioLink {
     private int failures;
     private int dropsInARow;
     private boolean everLinked;
+    private int noService;
     private int generation;
     private final ArrayDeque<Op> ops = new ArrayDeque<>();
     private Op current;
@@ -127,7 +131,7 @@ final class RadioLink {
         this.listener = listener;
         HandlerThread thread = new HandlerThread("radio-link");
         thread.start();
-        handler = new Handler(thread.getLooper());
+        handler = new SafeHandler(thread.getLooper());
         PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MeshMessenger:radio");
         wake.setReferenceCounted(false);
@@ -162,7 +166,13 @@ final class RadioLink {
                 listener.onLinkState(state, detail);
                 return;
             }
-            if (!same) everLinked = false;
+            // Whether this radio ever finished setting up here is kept on the phone: after Android
+            // ended the app, a first look that finds no Meshtastic service (Android's stale list
+            // of a radio's services) must not make the service give up on a radio it knows.
+            if (!same) {
+                everLinked = address.equalsIgnoreCase(RadioHub.prefs(ctx).getString(P_LINKED_ONCE, ""));
+                noService = 0;
+            }
             directTries = 0;
             failures = 0;
             dropsInARow = 0;
@@ -374,7 +384,7 @@ final class RadioLink {
         }
         if (s == null || toRadio == null || fromRadio == null || fromNum == null) {
             // Android sometimes holds an old list of a radio's services after a firmware update.
-            if (everLinked) drop("The radio's Meshtastic service wasn't found this time");
+            if (everLinked || ++noService < 3) drop("The radio's Meshtastic service wasn't found this time");
             else fail("This device isn't a Meshtastic radio. Connect again and pick your radio.", true);
             return;
         }
@@ -485,6 +495,8 @@ final class RadioLink {
         step = STEP_DONE;
         directTries = 0;
         dropsInARow = 0;
+        noService = 0;
+        if (!everLinked) RadioHub.prefs(ctx).edit().putString(P_LINKED_ONCE, address).apply();
         everLinked = true;
         setState(LINKED, "");
         listener.onLinked();
@@ -802,5 +814,25 @@ final class RadioLink {
 
     private void fromNumChanged() {
         if (state == LINKED) drain();
+    }
+
+    /**
+     * Everything on the link's thread runs through here. A mistake in the app's own code is
+     * written to the log and the thread carries on: unhandled, it would end the whole app,
+     * and with it the connection. A link left stuck by it is caught by the operation time limits.
+     */
+    private static final class SafeHandler extends Handler {
+        SafeHandler(Looper looper) {
+            super(looper);
+        }
+
+        @Override
+        public void dispatchMessage(Message msg) {
+            try {
+                super.dispatchMessage(msg);
+            } catch (RuntimeException e) {
+                RadioHub.problem("Error on the radio link", e);
+            }
+        }
     }
 }

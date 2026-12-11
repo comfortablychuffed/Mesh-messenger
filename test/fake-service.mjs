@@ -9,6 +9,7 @@
 //  - asks for the radio's settings itself when the screens don't, so packets keep coming
 //  - notifies (here: records) text messages while the app isn't on screen
 //  - Reply and Mark read from a notification: sends, and journals what it did
+//  - keeps its own numbered log (a file on the phone), handed over once per line
 // The plugin's API: addListener, status, connect, disconnect, attach, ack, write.
 
 import { pb, BROADCAST, PORT } from '../src/meshtastic/proto.js';
@@ -42,6 +43,8 @@ export class FakeService {
     this.sentIds = new Set();
     this.queue = Promise.resolve();
     this.subscribed = false;
+    this.logLines = [];
+    this.logN = 0;
     node.device.addEventListener('gattserverdisconnected', () => this.#dropped());
   }
 
@@ -92,10 +95,12 @@ export class FakeService {
     this.#setState('idle');
   }
 
-  async attach({ fromSeq = 0 } = {}) {
+  async attach({ fromSeq = 0, logFrom = 0 } = {}) {
     const reset = fromSeq > this.lastSeq;
     const from = reset ? 0 : fromSeq;
-    const res = { ...(await this.status()), entries: this.journal.filter((e) => e.seq > from), reset };
+    const logReset = logFrom > this.logN;
+    const log = this.logLines.filter((l) => l.n > (logReset ? 0 : logFrom));
+    const res = { ...(await this.status()), entries: this.journal.filter((e) => e.seq > from), reset, log, logReset };
     if (this.attachDelayMs) await sleep(this.attachDelayMs); // a slow bridge: live frames overtake it
     return res;
   }
@@ -114,6 +119,20 @@ export class FakeService {
       /* not ours to read */
     }
     await this.#write(bytes);
+  }
+
+  /** A line in the service's log: kept (as in its file) and sent to open screens. */
+  log(line) {
+    const l = { n: ++this.logN, line };
+    this.logLines.push(l);
+    this.#emit('log', l);
+    return l;
+  }
+
+  /** The app's data was cleared: the log file starts again from 1. */
+  clearLog() {
+    this.logLines = [];
+    this.logN = 0;
   }
 
   // ---- what a person does on a notification ------------------------------------------------

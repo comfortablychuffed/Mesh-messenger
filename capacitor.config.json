@@ -3,13 +3,9 @@
   "appName": "Mesh Messenger",
   "webDir": "dist-android",
   "android": {
-    "appendUserAgent": "MeshMessenger/0.3"
+    "appendUserAgent": "MeshMessenger/0.4.1"
   },
   "plugins": {
-    "LocalNotifications": {
-      "smallIcon": "ic_stat_mesh",
-      "iconColor": "#14b8a6"
-    },
     "BluetoothLe": {
       "displayStrings": {
         "scanning": "Looking for radios…",

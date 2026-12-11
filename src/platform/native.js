@@ -4,7 +4,8 @@
 // app/radio/) holds the link to the radio and posts message notifications whether or not
 // these screens are open: through the app being swiped away, the screen off and a phone
 // restart. Android shows it as one quiet "Connected" notification. Also here: the phone's
-// location, the back button and Android's settings. Only the Android build includes this file.
+// location, the back button, Android's settings (notifications, battery, unused apps) and
+// sharing a file. Only the Android build includes this file.
 
 import { registerPlugin } from '@capacitor/core';
 import { App } from '@capacitor/app';
@@ -106,6 +107,27 @@ export function nativePlatform() {
     },
     openNotificationSettings() {
       Radio.openNotificationSettings().catch(() => BleClient.openAppSettings().catch(() => {}));
+    },
+
+    /** {unrestricted, unusedPause, canFixUnused}: Android's battery and unused-app settings for this app. */
+    async backgroundStatus() {
+      try {
+        return await Radio.backgroundStatus();
+      } catch {
+        return null;
+      }
+    },
+    /** Android's "Let app always run in background?" question. */
+    allowBackground() {
+      Radio.allowBackground().catch(() => BleClient.openAppSettings().catch(() => {}));
+    },
+    /** Android's "Pause app activity if unused" setting. */
+    openUnusedSettings() {
+      Radio.openUnusedSettings().catch(() => BleClient.openAppSettings().catch(() => {}));
+    },
+    /** A text file through Android's share sheet: save it, or send it in a chat or an email. */
+    async shareText(name, text) {
+      await Radio.shareText({ name, text });
     },
 
     onBack(cb) {

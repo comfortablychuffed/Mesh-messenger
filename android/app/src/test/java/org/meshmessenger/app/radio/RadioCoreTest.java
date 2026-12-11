@@ -12,7 +12,8 @@ import java.util.Set;
 
 /**
  * Tests for the radio service's plain-Java parts: the wire format, the Meshtastic messages it
- * reads and writes, the alert rules and the packet journal. The expected bytes come from the
+ * reads and writes, the alert rules, the packet journal, the service's log file and the words
+ * for why Android ended the app. The expected bytes come from the
  * screens' own encoder (src/meshtastic/proto.js), so both sides are checked against each other.
  * Runs on any JVM without Android or JUnit: npm run test:java
  */
@@ -51,6 +52,10 @@ public final class RadioCoreTest {
         journalKeepsAndDropsEntries();
         journalSurvivesARestart();
         journalCapsItsSize();
+        logNumbersLinesAndOutlivesTheApp();
+        logCutsItsFileBack();
+        logSkipsDamagedLines();
+        exitWordsCoverAndroidsReasons();
         System.out.println("RadioCoreTest: " + passed + " checks passed");
     }
 
@@ -233,6 +238,69 @@ public final class RadioCoreTest {
         check(j.size() == 10 && j.since(0).get(0).seq == 16, "only the newest 10 are kept");
         check(new Journal(f, 10).size() == 10, "and the file holds the same");
         f.delete();
+    }
+
+    static void logNumbersLinesAndOutlivesTheApp() throws Exception {
+        File f = Files.createTempFile("radio-log", ".txt").toFile();
+        f.delete();
+        RadioLog log = new RadioLog(f, 5, 100000);
+        check(log.last() == 0 && log.since(0).isEmpty(), "a new log is empty");
+        RadioLog.Line a = log.add("12-09 14:59:56 Connected");
+        RadioLog.Line b = log.add("tabs\tand\nbreaks\rgo");
+        check(a.n == 1 && b.n == 2, "lines are numbered from 1");
+        check(b.text.equals("tabs and breaks go"), "a line never holds a tab or a line break");
+        check(log.since(1).size() == 1 && log.since(1).get(0).n == 2, "since(n) gives the lines after n");
+        check(log.since(2).isEmpty(), "nothing after the newest");
+
+        // The app is ended and starts again: the lines and the numbering carry on.
+        RadioLog again = new RadioLog(f, 5, 100000);
+        check(again.last() == 2, "the number carries on after a restart");
+        check(again.since(0).size() == 2 && again.since(0).get(0).text.equals("12-09 14:59:56 Connected"), "the lines are still there");
+        check(again.add("next").n == 3, "and the next line is 3");
+        check(again.since(99).size() == 3, "screens ahead of the log (it was cleared) get every line");
+        for (int i = 0; i < 10; i++) again.add("line " + i);
+        check(again.since(0).size() == 5 && again.since(0).get(4).text.equals("line 9"), "memory keeps the newest 5");
+        check(new RadioLog(f, 5, 100000).last() == 13, "the file keeps the count");
+        f.delete();
+    }
+
+    static void logCutsItsFileBack() throws Exception {
+        File f = Files.createTempFile("radio-log", ".txt").toFile();
+        f.delete();
+        RadioLog log = new RadioLog(f, 3, 200);
+        for (int i = 0; i < 40; i++) log.add("a line long enough to fill the file quickly " + i);
+        check(f.length() < 400, "the file is cut back to the newest lines (" + f.length() + " bytes)");
+        RadioLog again = new RadioLog(f, 3, 200);
+        check(again.last() == 40, "the numbering survives the cut");
+        List<RadioLog.Line> kept = again.since(0);
+        check(kept.get(kept.size() - 1).text.endsWith(" 39"), "the newest line is kept");
+        check(!new File(f.getPath() + ".tmp").exists(), "no temporary file is left");
+        f.delete();
+    }
+
+    static void logSkipsDamagedLines() throws Exception {
+        File f = Files.createTempFile("radio-log", ".txt").toFile();
+        Files.write(f.toPath(), "1\tfirst\nnot a line\n2\tsecond\nx\tbad number\n2\tout of order\n3\tthird\n4".getBytes(StandardCharsets.UTF_8));
+        RadioLog log = new RadioLog(f, 10, 100000);
+        List<RadioLog.Line> lines = log.since(0);
+        check(lines.size() == 3, "damaged, cut-short and out-of-order lines are skipped");
+        check(lines.get(2).text.equals("third") && log.last() == 3, "the good lines and their numbers stay");
+        check(log.add("fourth").n == 4, "numbering goes on from the last good line");
+        f.delete();
+    }
+
+    static void exitWordsCoverAndroidsReasons() {
+        Set<String> seen = new HashSet<>();
+        for (int r = 1; r <= 16; r++) {
+            String w = ExitText.reason(r);
+            check(!w.isEmpty() && !w.contains("reason " + r), "reason " + r + " has words");
+            seen.add(w);
+        }
+        check(seen.size() == 16, "each reason has its own words");
+        check(ExitText.reason(3).contains("memory"), "low memory says memory");
+        check(ExitText.reason(99).contains("99"), "an unknown reason keeps its number");
+        check(ExitText.importance(125).contains("foreground service"), "125 is the foreground service");
+        check(ExitText.importance(100).equals("on screen") && ExitText.importance(400).startsWith("cached"), "on screen and cached");
     }
 
     // ---- helpers

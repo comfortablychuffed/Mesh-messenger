@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.4.1 (2026-12-10)
+
+Fixes the radio connection stopping in the afternoon and not coming back until the app was opened.
+
+**Staying connected**
+
+- The likely cause: the app's screens run in a separate WebView process. If you leave the app
+  with Home instead of swiping it away, Android can end that process to free memory. The app
+  didn't handle that, so Android ended the whole app, the radio connection with it. Now only the
+  screens close; the radio service carries on, and the screens open fresh next time.
+- After Android ends the app for any reason, the radio service starts again by itself, if
+  Android allows it. Android 12 and later allow that only when the app's battery setting is
+  **Unrestricted**. The app now asks once, after connecting ("Let it run in the background?"),
+  and the Radio tab's new **Staying connected** section shows the setting, and Android's
+  "Manage app if unused" setting, with a tap to change each.
+- A quiet check about every 15 minutes starts the radio service again if Android ended it.
+  When Android doesn't allow that, a **Not connected** notification says so, and its
+  **Reconnect** button starts it.
+- A radio the app has connected to before is no longer mistaken for "not a Meshtastic radio"
+  after Android ended the app, which stopped it from reconnecting.
+- A mistake in the radio service's own code is logged and the connection carries on, instead
+  of ending the app.
+- Pairing or a missing permission that stops the radio service in the background now shows a
+  **Can't connect** notification that says why.
+
+**Opening the app**
+
+- When the radio service kept the link while the app was closed, the app is connected the
+  moment it opens. It reads the radio's settings again quietly instead of showing "Connecting"
+  and "Loading your radio's settings". Messages you write in those few seconds wait and send
+  right after.
+- While the radio's settings load, the chat list shows the radio as it was last saved, so
+  groups don't flicker.
+
+**Diagnostics**
+
+- The radio service's log is kept in a file. It survives Android ending the app, so a stop
+  that happened while nobody watched still shows, each line once.
+- Each time the app starts, the log says why its last run ended, as Android recorded it (for
+  example "Android ended it to free memory"), and a crash is written to the log first.
+- **Share log** and **Share previous log** open Android's share sheet. The Download buttons did
+  nothing in the Android app. The shared file is the same text as Copy log.
+- The log text marks each new day, and "saved by the radio service" notes say which day when
+  it wasn't today. The header says when the log was taken.
+- The log header shows the app's real version (it said MeshMessenger/0.3).
+
 ## 0.4.0 (2026-12-08)
 
 The app now stays connected like a texting app: messages notify whether or not it's open.

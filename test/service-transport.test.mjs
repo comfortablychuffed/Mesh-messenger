@@ -237,3 +237,128 @@ test('the service starting a stuck link over counts as a drop: the app sets the 
   await waitFor(() => s.mesh.ready && !s.mesh.nodesLoading, 'set up again');
   assert.ok(node.written.filter((w) => w.want_config_id !== undefined).length > setups, 'asked the radio for its settings again');
 });
+
+// ---- 0.4.1: opening the app while the service holds the link, and the service's log ----------
+
+const RADIO = { id: 'AA:BB:CC:DD:EE:FF', name: 'Meshtastic_4c11' };
+
+/** What the app does when it starts: take in what was saved, then connect to the last radio. */
+async function reopen(service, storage) {
+  service.openApp();
+  const s = session(service, storage);
+  await s.transport.replay();
+  s.mesh.device = RADIO;
+  s.mesh.reconnect();
+  return s;
+}
+
+test('opening the app while the service holds the link: connected at once, settings read again quietly', async () => {
+  const { node, service, storage, s } = await connected();
+  s.transport.commit();
+  service.closeApp();
+  const connects = service.calls.filter((c) => c[0] === 'connect').length;
+  const setups = node.written.filter((w) => w.want_config_id !== undefined).length;
+
+  const s2 = await reopen(service, storage);
+  await waitFor(() => s2.mesh.ready && !s2.mesh.nodesLoading, 'ready with the node list');
+  assert.deepEqual(s2.states.slice(0, 3), ['checking', 'syncing', 'ready'], 'no Connecting or Loading on the way');
+  for (const busy of ['connecting', 'configuring', 'reconnecting', 'waiting']) assert.ok(!s2.states.includes(busy), `never ${busy}`);
+  assert.equal(service.calls.filter((c) => c[0] === 'connect').length, connects, 'no new Bluetooth connection');
+  assert.ok(node.written.filter((w) => w.want_config_id !== undefined).length > setups, 'the settings were read again');
+  assert.equal(s2.mesh.summary().longName, 'Test Tracker');
+});
+
+test('the settings step is marked while it runs, so the screens can show the saved copy meanwhile', async () => {
+  const { service, storage, s } = await connected();
+  s.transport.commit();
+  service.closeApp();
+  const s2 = await reopen(service, storage);
+  const seen = [];
+  s2.mesh.on('progress', () => {
+    if (s2.mesh.state === 'syncing') seen.push(s2.mesh.settingsLoading);
+  });
+  await waitFor(() => s2.mesh.ready, 'ready');
+  assert.ok(seen.length && seen.every(Boolean), 'loading while the settings arrive');
+  assert.equal(s2.mesh.settingsLoading, false, 'and not after');
+});
+
+test('the link dropped in the moment between: Connecting after all, then set up as usual', async () => {
+  const node = new FakeNode();
+  const service = new FakeService(node);
+  const storage = memoryStorage();
+  const s = session(service, storage);
+  // The first question says the link is up; by the time the app opens it, it isn't.
+  const real = service.status.bind(service);
+  let first = true;
+  service.status = async () => {
+    const st = await real();
+    if (!first) return st;
+    first = false;
+    return { ...st, running: true, state: 'linked', deviceId: RADIO.id };
+  };
+  s.mesh.device = RADIO;
+  await s.mesh.reconnect();
+  await waitFor(() => s.mesh.ready && !s.mesh.nodesLoading, 'ready');
+  const i = s.states.indexOf('syncing');
+  assert.ok(i >= 0, 'looked connected at first');
+  assert.ok(s.states.indexOf('connecting', i) > i, 'then Connecting');
+  assert.ok(s.states.includes('configuring'), 'and the usual setup');
+  assert.deepEqual(service.calls.filter((c) => c[0] === 'connect').length, 1);
+});
+
+test("the service's log: lines written while the app was closed show once, in order, and never again", async () => {
+  const { service, storage, s } = await connected();
+  const lines = (sess) => {
+    const out = [];
+    sess.transport.on('log', (l) => out.push(l));
+    return out;
+  };
+  const live = lines(s);
+  service.log('while open');
+  assert.deepEqual(live, ['while open']);
+  s.transport.commit();
+  service.closeApp();
+  service.log('Last run ended 12-09 15:00:12: Android ended it to free memory');
+  service.log('Radio service restarted by Android after the app was ended');
+
+  service.openApp();
+  const s2 = session(service, storage);
+  const got2 = lines(s2);
+  await s2.transport.replay();
+  assert.deepEqual(got2, ['Last run ended 12-09 15:00:12: Android ended it to free memory', 'Radio service restarted by Android after the app was ended'], 'only the lines not shown before');
+  service.log('after');
+  assert.deepEqual(got2.at(-1), 'after');
+
+  service.openApp();
+  const s3 = session(service, storage);
+  const got3 = lines(s3);
+  await s3.transport.replay();
+  assert.deepEqual(got3, [], 'nothing twice');
+  assert.equal(Number(storage.getItem('mm.radio.logSeq')), service.logN);
+
+  // The app's data was cleared on the service's side: its numbers start again, and still show.
+  service.clearLog();
+  service.log('fresh start');
+  service.openApp();
+  const s4 = session(service, storage);
+  const got4 = lines(s4);
+  await s4.transport.replay();
+  assert.deepEqual(got4, ['fresh start']);
+});
+
+test('live log lines that arrive before the saved ones wait their turn', async () => {
+  const { service, storage, s } = await connected();
+  s.transport.commit();
+  service.closeApp();
+  service.log('one');
+  service.openApp();
+  const s2 = session(service, storage);
+  const got = [];
+  s2.transport.on('log', (l) => got.push(l));
+  service.attachDelayMs = 60;
+  const r = s2.transport.replay();
+  await sleep(10);
+  service.log('two'); // live, while the saved lines are on their way
+  await r;
+  assert.deepEqual(got, ['one', 'two']);
+});

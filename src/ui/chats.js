@@ -7,6 +7,9 @@ import { esc, icon, pill, listTime } from './common.js';
 
 const FILTERS = [['all', 'All'], ['unread', 'Unread'], ['groups', 'Groups'], ['direct', 'Direct']];
 const BUSY = new Set(['picking', 'connecting', 'configuring', 'reconnecting']);
+// The Android radio service kept the link while the app was closed: the app checks that for a
+// moment ('checking'), then is connected and quietly reads the radio's settings ('syncing').
+const UP = new Set(['ready', 'syncing']);
 
 /** The radio chip and banner text for the connection state. */
 export function radioStatus(app) {
@@ -15,10 +18,11 @@ export function radioStatus(app) {
   const st = mesh.state;
   let dot = '';
   let label = s ? s.shortName || s.longName || 'Radio' : 'No radio';
-  if (st === 'ready') dot = 'ok';
+  if (UP.has(st)) dot = 'ok';
   else if (BUSY.has(st) || st === 'waiting') dot = 'busy';
   else if (st === 'error') dot = 'bad';
-  if (st !== 'ready') label = BUSY.has(st) ? 'Connecting' : st === 'waiting' ? 'Reconnecting' : 'Not connected';
+  if (st === 'checking') label = s ? label : 'Connecting';
+  else if (!UP.has(st)) label = BUSY.has(st) ? 'Connecting' : st === 'waiting' ? 'Reconnecting' : 'Not connected';
   const battery = st === 'ready' && s?.battery !== undefined ? (s.battery > 100 ? 'USB' : `${s.battery}%`) : '';
   return { dot, label, battery };
 }
@@ -27,6 +31,7 @@ export function statusBanner(app) {
   const mesh = app.mesh;
   const st = mesh.state;
   const known = !!app.summary();
+  if (st === 'checking' || st === 'syncing') return backgroundBanner(app);
   if (st === 'picking') return { text: app.platform.native ? 'Pick your radio in the list.' : 'Pick your radio in the list Chrome shows.' };
   if (st === 'connecting' || st === 'reconnecting') return { text: 'Connecting to your radio. If Android asks for a PIN, enter it.' };
   if (st === 'configuring') return { text: `Loading your radio's settings${app.ui.progress ? ` · ${app.ui.progress}` : ''}.` };
@@ -35,10 +40,20 @@ export function statusBanner(app) {
   if (st === 'ready') {
     const s = mesh.summary();
     if (s?.regionUnset) return { warn: true, text: "This radio has no region set, so it won't send anything. Set the region in the Meshtastic app." };
-    return null;
+    return backgroundBanner(app);
   }
   if (known) return { text: "Radio not connected. Messages you write wait here and send when it's back.", act: 'reconnect', button: 'Connect' };
   return null;
+}
+
+/**
+ * Asked once, after connecting: with the battery set to Optimized, Android may stop the app and
+ * it can't start again by itself, so messages stop arriving. The Radio tab keeps the setting.
+ */
+function backgroundBanner(app) {
+  const b = app.ui.background;
+  if (!app.platform.native || !b || b.unrestricted || app.prefs.backgroundAsked) return null;
+  return { text: 'Android may stop Mesh Messenger to save battery, and then messages stop arriving. Let it run in the background?', act: 'allow-background', button: 'Allow' };
 }
 
 export function bannerHtml(b) {

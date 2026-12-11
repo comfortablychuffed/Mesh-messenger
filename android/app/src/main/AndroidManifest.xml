@@ -2,8 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Chats and contacts stay on this phone: no cloud backup of the app's data. -->
+    <!-- Chats and contacts stay on this phone: no cloud backup of the app's data.
+         MeshApplication runs first on every start: it opens the radio log and notes why the
+         app's last run ended, as Android recorded it. -->
     <application
+        android:name=".radio.MeshApplication"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -50,6 +53,12 @@
             android:foregroundServiceType="connectedDevice|location"
             android:exported="false" />
 
+        <!-- About every 15 minutes while a radio is connected: if Android ended the radio service,
+             start it again (radio/WatchdogReceiver.java). -->
+        <receiver
+            android:name=".radio.WatchdogReceiver"
+            android:exported="false" />
+
         <!-- Starts the radio service again after the phone restarts or the app is updated. -->
         <receiver
             android:name=".radio.BootReceiver"
@@ -82,4 +91,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Android's one-tap "Let app always run in background?" question, so the radio service
+         may start again by itself if Android ends the app. Asked only when the person taps Allow. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 </manifest>

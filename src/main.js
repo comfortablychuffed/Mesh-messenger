@@ -37,7 +37,7 @@ const storage = {
   removeItem(k) { try { localStorage.removeItem(k); } catch { /* unavailable */ } },
 };
 const prefsKey = 'mm.prefs';
-const PREF_DEFAULTS = { autoReconnect: true, keepRaw: false, recordHeard: false, notifyAsked: false, lastDevice: null };
+const PREF_DEFAULTS = { autoReconnect: true, keepRaw: false, recordHeard: false, notifyAsked: false, lastDevice: null, backgroundAsked: false };
 function loadPrefs() {
   try {
     return { ...PREF_DEFAULTS, ...JSON.parse(storage.getItem(prefsKey) || '{}') };
@@ -65,7 +65,8 @@ export const app = {
   snap: null,
   stack: [],
   screen: null,
-  ui: { progress: 0, waitingWorker: null, updating: false, radioView: 'radio' },
+  // background: Android's battery and unused-app settings for this app (Android app only), or null
+  ui: { progress: 0, waitingWorker: null, updating: false, radioView: 'radio', background: null },
   dirty: new Set(),
   raf: 0,
   fix: null, // the phone's last rough position, when location is allowed
@@ -82,9 +83,14 @@ export const app = {
     }
   },
 
-  /** The radio as last seen: live while connected, else the copy kept on the phone. */
+  /**
+   * The radio as last seen: live while connected, else the copy kept on the phone. While the
+   * radio's settings are loading, the copy shows instead of a half-loaded radio (same radio only).
+   */
   summary() {
-    return mesh.summary() || this.snap;
+    const live = mesh.summary();
+    if (live && mesh.settingsLoading && this.snap?.id === live.id) return this.snap;
+    return live || this.snap;
   },
 
   /** Everything the screens show about another radio: live details, or the copy kept on the phone. */
@@ -420,6 +426,10 @@ function followProfile() {
 function saveSnapshotNow() {
   clearTimeout(snapTimer);
   snapTimer = 0;
+  if (mesh.settingsLoading) {
+    saveSnapshotSoon(); // half loaded: keep the last full copy for now
+    return;
+  }
   const s = mesh.summary();
   if (!s || !store.profile) return;
   const peers = { ...(app.snap?.peers || {}) };
@@ -530,6 +540,7 @@ mesh.on('state', ({ state }) => {
     }
     askNotificationsOnce();
     syncNativeSoon();
+    checkBackground();
   }
 });
 mesh.on('progress', (n) => {
@@ -633,6 +644,22 @@ function syncNative() {
 }
 log.on('entry', () => app.mark('log'));
 
+// ---- staying connected in the background (Android) ----------------------------------------
+// With the battery set to Unrestricted, Android lets the radio service start again by itself if
+// Android ended the app; "Pause app activity if unused" would take the app's permissions away.
+
+async function checkBackground() {
+  if (!platform.backgroundStatus) return;
+  const b = await platform.backgroundStatus();
+  if (!b) return;
+  const was = app.ui.background;
+  app.ui.background = b;
+  if (!was || was.unrestricted !== b.unrestricted || was.unusedPause !== b.unusedPause) {
+    log.info('app', `Background: battery ${b.unrestricted ? 'Unrestricted' : 'Optimized (Android may stop the app)'}${b.canFixUnused ? `, pause if unused ${b.unusedPause ? 'on' : 'off'}` : ''}`);
+  }
+  app.mark('status');
+}
+
 // ---- clicks ---------------------------------------------------------------------------
 
 const GLOBAL_ACTS = {
@@ -649,6 +676,13 @@ const GLOBAL_ACTS = {
   'popup-close': () => { $('popup').hidden = true; },
   'open-diag': () => app.go('diag'),
   'go-radio': () => app.tab('radio'),
+  'allow-background': () => {
+    app.prefs.backgroundAsked = true;
+    app.savePrefs();
+    app.mark('status');
+    platform.allowBackground?.();
+  },
+  'open-unused-settings': () => platform.openUnusedSettings?.(),
   'go-contacts': () => app.tab('contacts'),
   reload: () => {
     app.ui.updating = true;
@@ -691,7 +725,10 @@ platform.onBack?.(() => {
   if (app.stack[0].name !== 'chats') return app.tab('chats');
   platform.minimize?.();
 });
-platform.onResume?.(() => app.mark('all'));
+platform.onResume?.(() => {
+  app.mark('all');
+  checkBackground(); // back from Android's settings, maybe changed
+});
 
 // ---- page life ------------------------------------------------------------------------
 
@@ -764,6 +801,7 @@ if (platform.native) {
   }).catch((e) => log.warn('event', `Saved packets weren't read: ${e.message}`));
   platform.onOpenChat?.((key) => app.openChat(key));
   syncNativeSoon();
+  checkBackground();
 }
 if (platform.native && app.prefs.lastDevice?.id) {
   mesh.device = app.prefs.lastDevice;

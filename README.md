@@ -25,6 +25,9 @@ in the background.
    your radio. If Android asks for a PIN, enter it: a radio with a screen shows it, and one
    without a screen (such as the T1000-E) uses 123456 unless it was changed.
 5. Allow notifications when asked, so new messages pop up like texts.
+6. When the app asks "Let it run in the background?", tap **Allow**, then **Allow** again in
+   Android's question. Without it, Android may stop the app to save battery and it can't start
+   again by itself.
 
 From then on the app stays connected by itself: when you close it or swipe it away, when the
 screen is off, and after the phone restarts. Android shows one quiet **Connected to your
@@ -40,9 +43,11 @@ fingerprint (Android's package installer, or `apksigner verify --print-certs`):
 ```
 
 If the **Connected** notification disappears on its own, or messages stop arriving with the
-screen off for a long time, set the app's battery use to **Unrestricted** in Android settings
-(Apps, Mesh Messenger, Battery). Some phones, Samsung's especially, stop background apps to
-save power.
+screen off for a long time, check the Radio tab's **Staying connected** section: the battery
+setting should be **Unrestricted** (tap it to change). Some phones, Samsung's especially, stop
+background apps to save power. If Android stops the app anyway, a **Not connected**
+notification says so; tap **Reconnect**. The log (Radio, Diagnostics) then says why the app
+was stopped, as Android recorded it.
 
 ## The screens
 
@@ -55,7 +60,8 @@ save power.
   Message, Save, Nickname, Trace route, and the chat's mute and hops.
 - **Contacts.** Saved contacts first, then other people, then relays and devices.
 - **Radio.** The connection, battery, firmware and preset; the region (read-only); max hops;
-  privacy settings; this app's settings and Diagnostics (radio details, size test, log).
+  privacy settings; staying connected (Android's battery and unused-app settings for the app);
+  this app's settings and Diagnostics (radio details, size test, log).
   **Map** shows every radio you've heard: where they are, or where you heard them.
 
 Relays (routers and repeaters) have square avatars with a tower and a **Relay** tag; trackers
@@ -76,6 +82,12 @@ link, saves every packet on the phone until the screens have shown it, and posts
 notifications. It keeps the phone awake only while packets move. When the radio goes out of
 range it waits for it with Android's low-power background connect and reconnects by itself.
 
+If Android ends the app (to free memory, for example), the radio service starts again by
+itself when the app's battery setting is **Unrestricted**; Android 12 and later don't allow it
+otherwise. A quiet check about every 15 minutes does the same. When it can't, a **Not
+connected** notification with a **Reconnect** button says so. When Android ends only the
+screens' WebView to free memory, the radio connection carries on.
+
 ## Permissions
 
 - **Nearby devices** (Bluetooth): to connect to the radio. Scan results are never used to work
@@ -84,14 +96,17 @@ range it waits for it with Android's low-power background connect and reconnects
   that stays connected.
 - **Run at startup**: so the radio connection comes back after the phone restarts or the app
   is updated, if you had a radio connected.
+- **Run in the background** (asked once, after connecting): so Android lets the radio service
+  start again by itself if it ended the app. You can change it in the Radio tab.
 - **Location** (approximate, optional): only if you turn on **Note where I hear radios**. The app
   takes a rough fix when a packet arrives, at most every few minutes, and keeps it on the phone.
 - **Internet**: only for map tiles.
 
 ## Test checklist
 
-On a real radio, then send the log (Radio, Diagnostics, **Download log**). Lines that start
-with "Radio service:" come from the Android side.
+On a real radio, then send the log (Radio, Diagnostics, **Share log**, or **Copy log**). Lines
+that start with "Radio service:" come from the Android side; they are kept in a file, so lines
+from while the app was closed show too, including why Android last ended the app.
 
 1. **Install and connect.** Did Android ask for nearby devices and the PIN? Did it reach
    Connected? Is there a quiet **Connected to …** notification?
@@ -110,10 +125,15 @@ with "Radio service:" come from the Android side.
 8. **Mute.** Mute a group. Does it stay silent, with the app closed too?
 9. **The second phone.** On the Pixel that showed "Alarms & reminders": does that screen stay
    away now?
-10. **Battery.** After a day connected, check the app's battery use in Android settings.
-11. **Contacts and maps.** Save someone and give them a nickname; do notifications use the
+10. **Battery setting.** After connecting, did the app ask "Let it run in the background?"
+    Tap Allow. Does the Radio tab's **Staying connected** now say **Battery: Unrestricted**?
+11. **Home, not swipe.** Open the app, press Home (don't swipe it away), and use the phone
+    normally for a few hours. Is the **Connected** notification still there? Open the app: is
+    it connected at once, without "Connecting"? If not, share the log.
+12. **Battery use.** After a day connected, check the app's battery use in Android settings.
+13. **Contacts and maps.** Save someone and give them a nickname; do notifications use the
     nickname? Open a profile and the Radio map with internet, then in airplane mode.
-12. **Size test** (Diagnostics): 232 bytes sends; 233 fails with TOO_LARGE; 234 gets no reply.
+14. **Size test** (Diagnostics): 232 bytes sends; 233 fails with TOO_LARGE; 234 gets no reply.
 
 ## Build from source
 
@@ -177,7 +197,8 @@ src/
   pwa/                              web version: service worker, manifest, icons
 android/                            the Android app (Capacitor 8), built by GitHub Actions
   app/src/main/java/…/radio/        the radio service (Java): Bluetooth link, packet journal,
-                                    notifications with Reply and Mark read, restart after reboot
+                                    notifications with Reply and Mark read, restart after reboot,
+                                    the restart check, its log file and why the app last ended
 scripts/                            build, schema generator, protobuf updater, simulator, zip
 test/                               unit tests and the simulated radio
 vendor/meshtastic-protobufs/        pinned Meshtastic definitions (GPL-3.0)

@@ -1,6 +1,6 @@
 {
   "name": "mesh-messenger",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Open-source messaging app for Meshtastic radios.",
   "license": "GPL-3.0-only",
   "private": true,

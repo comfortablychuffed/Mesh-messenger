@@ -29,6 +29,9 @@ final class MessageNotifier {
     static final String DIRECT = "direct";
     static final String GROUP = "group";
     static final String CONNECTION = "connection";
+    static final String PROBLEMS = "problems";
+    /** Even, so never a chat's number (those are odd); not the status notification's. */
+    static final int PROBLEM_ID = 7002;
     static final String EXTRA_OPEN_CHAT = "org.meshmessenger.app.OPEN_CHAT";
     private static final int MAX_LINES = 6;
     private static final int COLOR = 0xff14b8a6;
@@ -69,7 +72,9 @@ final class MessageNotifier {
         NotificationChannel connection = new NotificationChannel(CONNECTION, "Radio connection", NotificationManager.IMPORTANCE_LOW);
         connection.setDescription("Shows while the app keeps your radio connected");
         connection.setShowBadge(false);
-        nm.createNotificationChannels(Arrays.asList(direct, group, connection));
+        NotificationChannel problems = new NotificationChannel(PROBLEMS, "Connection problems", NotificationManager.IMPORTANCE_DEFAULT);
+        problems.setDescription("When the app can't keep your radio connected by itself");
+        nm.createNotificationChannels(Arrays.asList(direct, group, connection, problems));
     }
 
     boolean enabled() {
@@ -89,6 +94,53 @@ final class MessageNotifier {
             nm.notify(id(key), build(key, title, dm, new ArrayList<>(lines)));
         } catch (RuntimeException e) {
             RadioHub.log("Notification not shown: " + e);
+        }
+    }
+
+    /**
+     * Android ended the app and it couldn't start its radio service again by itself (from the
+     * background, Android 12 and later allow that only with the battery set to Unrestricted).
+     * Reconnect starts it: a tap on a notification is allowed to.
+     */
+    void stopped(String radioName) {
+        Intent resume = new Intent(ctx, RadioService.class).setAction(RadioService.ACTION_RESUME);
+        PendingIntent pi = servicePending(resume, 3, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Action reconnect = new Notification.Action.Builder(Icon.createWithResource(ctx, R.drawable.ic_stat_mesh), "Reconnect", pi).build();
+        problem("Not connected to " + radioName, "Android stopped the app, so messages aren't arriving. Tap Reconnect.", reconnect);
+    }
+
+    /** The radio service stopped for something a new try won't fix by itself, such as a pairing that failed. */
+    void failed(String radioName, String why) {
+        problem("Can't connect to " + radioName, why == null || why.isEmpty() ? "Open the app to connect again." : why, null);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void problem(String title, String text, Notification.Action action) {
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(ctx, PROBLEMS) : new Notification.Builder(ctx);
+        b.setSmallIcon(R.drawable.ic_stat_mesh)
+            .setColor(COLOR)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_ERROR)
+            .setContentIntent(openApp());
+        if (action != null) b.addAction(action);
+        if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_DEFAULT);
+        try {
+            nm.notify(PROBLEM_ID, b.build());
+        } catch (RuntimeException e) {
+            RadioHub.log("Notification not shown: " + e);
+        }
+    }
+
+    /** Connected again (or disconnected on purpose): the problem notification goes. */
+    void clearProblem() {
+        try {
+            nm.cancel(PROBLEM_ID);
+        } catch (RuntimeException ignored) {
+            // already gone
         }
     }
 
@@ -190,7 +242,7 @@ final class MessageNotifier {
             h ^= key.charAt(i);
             h *= 16777619;
         }
-        int id = (h >>> 1) | 1;
+        int id = (h >>> 1) | 1; // odd, so never PROBLEM_ID
         return id == RadioService.STATUS_ID ? id + 2 : id;
     }
 

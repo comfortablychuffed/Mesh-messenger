@@ -86,6 +86,12 @@ public class RadioService extends Service implements RadioLink.Listener {
         else ctx.startService(i);
     }
 
+    /** The connected radio's name, for notifications shown while the service isn't running. */
+    static String savedName(Context ctx) {
+        String n = RadioHub.prefs(ctx).getString(P_NAME, "");
+        return n == null || n.isEmpty() ? "your radio" : n;
+    }
+
     private SharedPreferences prefs;
     private RadioLink link;
     private Journal journal;
@@ -123,11 +129,19 @@ public class RadioService extends Service implements RadioLink.Listener {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        if (intent == null) RadioHub.log("Radio service restarted by Android after the app was ended");
+        else if (!ACTION_REPLY.equals(action) && !ACTION_READ.equals(action)) RadioHub.log("Radio service started (" + shortAction(action) + ")");
         if (!goForeground()) {
+            // Without its notification the service can't run. If the person still wants the radio
+            // connected, say so; Reconnect on that notification is allowed to start it.
+            if (shouldRun(this)) {
+                notifier.stopped(savedName(this));
+                WatchdogReceiver.arm(this);
+            }
             stopSelf();
             return START_NOT_STICKY;
         }
-        String action = intent != null ? intent.getAction() : null;
         if (ACTION_CONNECT.equals(action)) {
             final String addr = intent.getStringExtra(EXTRA_ADDRESS);
             final String name = intent.getStringExtra(EXTRA_NAME);
@@ -160,6 +174,7 @@ public class RadioService extends Service implements RadioLink.Listener {
 
     @Override
     public void onDestroy() {
+        RadioHub.log("Radio service ended");
         running = null;
         link.post(this::saveFacts);
         link.shutdown();
@@ -225,6 +240,8 @@ public class RadioService extends Service implements RadioLink.Listener {
         address = addr;
         if (name != null && !name.isEmpty()) radioName = name;
         prefs.edit().putBoolean(P_KEEP, true).putString(P_ADDRESS, address).putString(P_NAME, radioName).apply();
+        notifier.clearProblem();
+        WatchdogReceiver.arm(this);
         updateStatus();
         link.open(address, true);
     }
@@ -235,14 +252,18 @@ public class RadioService extends Service implements RadioLink.Listener {
             return;
         }
         RadioHub.log("Connecting to " + displayName() + " by itself");
+        notifier.clearProblem();
+        WatchdogReceiver.arm(this);
         link.open(address, true);
     }
 
     private void disconnect() {
         RadioHub.log("Disconnected by you");
         prefs.edit().putBoolean(P_KEEP, false).apply();
+        WatchdogReceiver.disarm(this);
         link.close();
         notifier.cancelAll();
+        notifier.clearProblem();
         stopNow();
     }
 
@@ -251,8 +272,18 @@ public class RadioService extends Service implements RadioLink.Listener {
     }
 
     private void stopNow() {
+        if (!prefs.getBoolean(P_KEEP, false)) WatchdogReceiver.disarm(this);
+        RadioHub.log("Radio service stopping");
         stopForeground(Service.STOP_FOREGROUND_REMOVE);
         stopSelf();
+    }
+
+    private static String shortAction(String action) {
+        if (action == null) return "no request";
+        if (ACTION_CONNECT.equals(action)) return "connect";
+        if (ACTION_RESUME.equals(action)) return "reconnect by itself";
+        if (ACTION_DISCONNECT.equals(action)) return "disconnect";
+        return action.substring(action.lastIndexOf('.') + 1).toLowerCase(Locale.US);
     }
 
     @Override
@@ -264,8 +295,10 @@ public class RadioService extends Service implements RadioLink.Listener {
         if (changed) updateStatus();
         RadioHub.state(name, d);
         if (s == RadioLink.FAILED) {
-            // Pairing failed, or not a Meshtastic radio: wait for the person to connect again.
+            // Pairing failed, not a Meshtastic radio, or Nearby devices turned off: a new try
+            // won't fix it by itself. Say so if the app isn't open to show it.
             if (!link.wanted()) prefs.edit().putBoolean(P_KEEP, false).apply();
+            if (!RadioHub.onScreen) notifier.failed(displayName(), d);
             stopNow();
         }
     }
