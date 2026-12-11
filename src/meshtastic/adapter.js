@@ -77,6 +77,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
     this.outbox = new Map();
     this.traces = new Map(); // node number → latest trace route result
     this.nodesLoading = false;
+    this.nodesDoneAt = 0;
     this.settingsLoading = false; // step 1 is running: the radio's settings are half loaded
     this.stepItems = 0;
     this.stats = {
@@ -264,6 +265,7 @@ export class MeshtasticAdapter extends NetworkAdapter {
       this.log.warn('event', `Node list did not finish: ${e.message}`);
     } finally {
       this.nodesLoading = false;
+      this.nodesDoneAt = Date.now();
       this.emit('nodes');
       this.emit('device', this.summary());
       this.emit('nodelist');
@@ -779,10 +781,12 @@ export class MeshtasticAdapter extends NetworkAdapter {
     this.#keep(o);
     this.emit('message', o);
     // While the node list is loading, the node holds receipts back until it finishes,
-    // so keep waiting instead of calling the message unanswered.
+    // so keep waiting instead of calling the message unanswered, and give it the usual time
+    // after the list is done: the held receipt comes right behind the list.
     const armNoReply = () => {
       o.timer = setTimeout(() => {
-        if (this.nodesLoading && o.state === 'sending') armNoReply();
+        const listJustDone = Date.now() - this.nodesDoneAt < this.opts.queueTimeoutMs;
+        if (o.state === 'sending' && (this.nodesLoading || listJustDone)) armNoReply();
         else this.#delivery(o, 'noreply');
       }, this.opts.queueTimeoutMs);
     };

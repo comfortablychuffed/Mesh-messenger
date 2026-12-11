@@ -46,6 +46,11 @@ Fixes the radio connection stopping in the afternoon and not coming back until t
   it wasn't today. The header says when the log was taken.
 - The log header shows the app's real version (it said MeshMessenger/0.3).
 
+**Other**
+
+- A message sent while the node list loads gets the usual time for its receipt after the list
+  is done, instead of sometimes being marked "no answer from your radio" just before it came.
+
 ## 0.4.0 (2026-12-08)
 
 The app now stays connected like a texting app: messages notify whether or not it's open.
