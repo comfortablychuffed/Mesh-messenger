@@ -41,6 +41,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle # keeps Gradle's downloads between runs: fewer requests to Maven Central
 
       - name: Install
         run: npm ci
@@ -66,7 +67,8 @@ jobs:
             -in android/keystore/release.p12.enc -out "$RUNNER_TEMP/release.p12" -pass env:MM_KEYSTORE_PASSWORD
 
       # Compiler errors and lint findings are also written as annotations, so they show on the
-      # run's summary page without opening the log.
+      # run's summary page without opening the log. When Maven Central turns the runner away
+      # ("429 Too Many Requests", it happens), the build waits and tries again, up to 3 times.
       - name: Build the APK
         working-directory: android
         env:
@@ -74,8 +76,15 @@ jobs:
           MM_KEYSTORE_PASSWORD: ${{ secrets.MM_KEYSTORE_PASSWORD }}
         run: |
           set +e
-          ./gradlew --no-daemon assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
-          status=${PIPESTATUS[0]}
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+            status=${PIPESTATUS[0]}
+            if [ "$status" -eq 0 ] || [ "$attempt" -eq 3 ] || ! grep -qE "status code 429|Could not resolve|Could not GET|Read timed out|Connection reset" "$RUNNER_TEMP/gradle.log"; then
+              break
+            fi
+            echo "::warning::Downloading the build's parts failed (attempt $attempt); trying again in $((attempt * 60)) s"
+            sleep $((attempt * 60))
+          done
           if [ "$status" -ne 0 ]; then
             grep -E "error:|warning: \[|^e: |What went wrong|> .*(failed|Failed|error)|Exception" "$RUNNER_TEMP/gradle.log" \
               | grep -v "^\s*at " | head -40 | while IFS= read -r line; do echo "::error::$line"; done
