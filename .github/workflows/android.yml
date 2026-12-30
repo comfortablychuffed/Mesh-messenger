@@ -111,6 +111,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: out/*
-          body: |
-            Install: open this page on your Android phone, download the .apk, and open it. Android asks to allow installs from your browser or files app the first time.
-            See CHANGELOG.md for what changed.
+          # The page text is RELEASE_NOTES.md in the repository: update it with each release.
+          body_path: RELEASE_NOTES.md

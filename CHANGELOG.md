@@ -2,14 +2,19 @@
 
 ## 0.4.1 (2026-12-10)
 
-Fixes the radio connection stopping in the afternoon and not coming back until the app was opened.
+Fixes some causes of the radio connection stopping and not coming back until the app was opened.
+One cause is not fixed: on some phones the maker's battery manager ends the whole app while it
+runs (see "Known issue" in the README).
 
 **Staying connected**
 
-- The likely cause: the app's screens run in a separate WebView process. If you leave the app
-  with Home instead of swiping it away, Android can end that process to free memory. The app
-  didn't handle that, so Android ended the whole app, the radio connection with it. Now only the
-  screens close; the radio service carries on, and the screens open fresh next time.
+- The app's screens run in a separate WebView process. If you leave the app with Home instead
+  of swiping it away, Android can end that process to free memory. The app didn't handle that,
+  so Android ended the whole app, the radio connection with it. Now only the screens close; the
+  radio service carries on, and the screens open fresh next time.
+- The log now records why Android ended the app each time. On a Motorola razr 2024 it showed
+  "Foreground kill" while the radio service was running, several times a day. That is the phone's
+  own battery manager, not something the app can prevent.
 - After Android ends the app for any reason, the radio service starts again by itself, if
   Android allows it. Android 12 and later allow that only when the app's battery setting is
   **Unrestricted**. The app now asks once, after connecting ("Let it run in the background?"),

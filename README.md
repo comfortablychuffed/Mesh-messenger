@@ -34,7 +34,9 @@ screen is off, and after the phone restarts. Android shows one quiet **Connected
 radio** notification while it does. To stop, tap **Disconnect** on that notification or in the
 app (Radio tab).
 
-To update, install the newer APK over the old one; chats and contacts stay. Every release is
+To update, install the newer APK over the old one, or add this project's address
+(`https://github.com/comfortablychuffed/Mesh-messenger`) to the Obtainium app, which installs
+apps from GitHub releases and offers each new one. Chats and contacts stay. Every release is
 signed with the same key. To check a download, compare the signing certificate's SHA-256
 fingerprint (Android's package installer, or `apksigner verify --print-certs`):
 
@@ -48,6 +50,14 @@ setting should be **Unrestricted** (tap it to change). Some phones, Samsung's es
 background apps to save power. If Android stops the app anyway, a **Not connected**
 notification says so; tap **Reconnect**. The log (Radio, Diagnostics) then says why the app
 was stopped, as Android recorded it.
+
+**Known issue.** On some phones the maker's own battery manager ends the whole app while it is
+connected, and the app can't start itself again until you open it. It was seen on a Motorola
+razr 2024 (Android 16), several times a day, with the battery setting already on Unrestricted;
+Android's record for each said "Foreground kill". The cause isn't confirmed, and the app can't
+stop it. When you open the app again it fetches what the radio kept, but a radio holds only a
+limited number of messages, so a long gap can lose some. Reports from other phones help: Radio,
+Diagnostics, Share log, then open an issue on the project's GitHub page.
 
 ## The screens
 
@@ -161,7 +171,13 @@ secret `MM_KEYSTORE_PASSWORD`; the workflow refuses to build without it. Keep th
 password manager. Losing it means a new key, and everyone would have to uninstall the app,
 losing their chats, to install the next version.
 
-To release: change `version` in `package.json`, add the changes to `CHANGELOG.md`, run `npm test`,
+A release's page text comes from `RELEASE_NOTES.md` (the workflow copies it onto the release), so
+update that file too. On github.com you can make the release without a computer: Releases, Draft
+a new release, type the tag `v<version>` ("Create new tag on publish", target `main`), and
+publish. The tag starts the workflow, which attaches the signed APK to that release a few
+minutes later.
+
+To release from a computer: change `version` in `package.json`, add the changes to `CHANGELOG.md`, run `npm test`,
 commit, then tag `v<version>` and push the tag.
 
 ## Keeping up with Meshtastic
